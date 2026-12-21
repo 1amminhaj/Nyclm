@@ -47,11 +47,17 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 -d > debug.keystore
+          REGISTERED_SHA1="1A:4E:AB:EF:0C:2A:5A:91:6E:3C:80:1D:73:22:59:FB:19:11:FC:1D"
+          KEY_SOURCE="existing"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            KEY_SOURCE="DEBUG_KEYSTORE_BASE64 secret"
           elif [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            KEY_SOURCE="debug.keystore.base64 file"
           elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -62,11 +68,28 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            KEY_SOURCE="fresh random key"
           fi
           SHA1=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -i "SHA1:" | head -n1 | sed 's/.*SHA1:[[:space:]]*//')
-          echo "### Signing SHA-1 for Firebase Console" >> "$GITHUB_STEP_SUMMARY"
-          echo "Add this SHA-1 to project \`gen-lang-client-0142035567\` (\`com.aistudio.nyclmportal.kxtvqr\`) for Google Sign-In:" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
+          SHA256=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -i "SHA256:" | head -n1 | sed 's/.*SHA256:[[:space:]]*//')
+          echo "========================================"
+          echo "KEYSTORE SOURCE:          $KEY_SOURCE"
+          echo "FIREBASE SIGNING SHA-1:   $SHA1"
+          echo "FIREBASE SIGNING SHA-256: $SHA256"
+          echo "========================================"
+          if [ "$SHA1" = "$REGISTERED_SHA1" ]; then
+            echo "::notice title=Google Sign-In Key Matched::SHA-1 matches Firebase ($SHA1). No extra setup needed!"
+            echo "### Google Sign-In Key Matched" >> "$GITHUB_STEP_SUMMARY"
+            echo "Signed with the registered Firebase SHA-1: \`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=COPY THIS SHA-1 TO FIREBASE::$SHA1"
+            echo "### Action Needed: Add this SHA-1 to Firebase Console" >> "$GITHUB_STEP_SUMMARY"
+            echo "Open https://console.firebase.google.com/project/gen-lang-client-0142035567/settings/general → \`com.aistudio.nyclmportal.kxtvqr\` → **Add fingerprint**:" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **SHA-1:** \`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **SHA-256:** \`$SHA256\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "*(Tip: upload \`debug.keystore.base64\` to the repo root to skip this permanently.)*" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Check Firebase config files
         env:
