@@ -68,19 +68,60 @@ jobs:
           echo "Add this SHA-1 to project \`gen-lang-client-0142035567\` (\`com.aistudio.nyclmportal.kxtvqr\`) for Google Sign-In:" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check Firebase config files
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from GitHub secret."
+          fi
+          MISSING=0
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json is missing from the repository!"
+            echo "### Missing File: \`app/google-services.json\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "The \`google-services\` plugin needs \`app/google-services.json\` to generate \`default_web_client_id\` for Google Sign-In." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Fix (pick one):**" >> "$GITHUB_STEP_SUMMARY"
+            echo "1. Open \`app/google-services.json\` in AI Studio (or your ZIP), copy it, and upload it inside the \`app/\` folder in this GitHub repo." >> "$GITHUB_STEP_SUMMARY"
+            echo "2. Or go to **Settings → Secrets and variables → Actions → New repository secret**, name it \`GOOGLE_SERVICES_JSON\`, and paste the file contents." >> "$GITHUB_STEP_SUMMARY"
+            MISSING=1
+          elif ! grep -q '"client_type"[[:space:]]*:[[:space:]]*3' app/google-services.json; then
+            echo "ERROR: app/google-services.json is missing OAuth client_type 3 (Web client ID)."
+            echo "### Invalid \`app/google-services.json\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`app/google-services.json\` does not contain a \`client_type: 3\` OAuth client, so \`default_web_client_id\` cannot be generated." >> "$GITHUB_STEP_SUMMARY"
+            MISSING=1
+          fi
+          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
+            echo "WARNING: app/src/main/res/values/firebase_applet_config.xml is missing!"
+            echo "### Missing File: \`app/src/main/res/values/firebase_applet_config.xml\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "Upload \`firebase_applet_config.xml\` inside \`app/src/main/res/values/\` in this GitHub repo." >> "$GITHUB_STEP_SUMMARY"
+            MISSING=1
+          fi
+          if [ "$MISSING" -eq 1 ]; then
+            exit 1
+          fi
+          echo "Firebase config files verified OK."
+
       - name: Build Debug APK
         run: |
           set -o pipefail
-          echo "Checking required assets:"
-          ls -la app/google-services.json debug.keystore app/src/main/res/drawable/nyclm_logo.jpg app/src/main/res/font/ || true
           if ! gradle :app:assembleDebug \
               --no-daemon \
               --no-configuration-cache \
               -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" 2>&1 | tee gradle-build.log; then
             echo "### Build Error (copy this)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -E "FAILED|^e: |ERROR:|FAILURE:|What went wrong:|Execution failed|^> " gradle-build.log | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || tail -n 30 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
+            grep -E "FAILED|^e: |ERROR:|FAILURE:|What went wrong:|Execution failed|^> |Unresolved reference" gradle-build.log | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || tail -n 30 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
+            if [ -f app/build/generated/res/processDebugGoogleServices/values/values.xml ]; then
+              echo "### Generated Google Services check" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              grep -n "default_web_client_id" app/build/generated/res/processDebugGoogleServices/values/values.xml >> "$GITHUB_STEP_SUMMARY" || echo "default_web_client_id NOT found in generated values.xml" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "processDebugGoogleServices values.xml was NOT generated." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
 
