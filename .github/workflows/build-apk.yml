@@ -71,14 +71,15 @@ jobs:
       - name: Build Debug APK
         run: |
           set -o pipefail
+          echo "Checking required assets:"
+          ls -la app/google-services.json debug.keystore app/src/main/res/drawable/nyclm_logo.jpg app/src/main/res/font/ || true
           if ! gradle :app:assembleDebug \
               --no-daemon \
               --no-configuration-cache \
-              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
-              --stacktrace 2>&1 | tee gradle-build.log; then
-            echo "### Build Debug APK Failed (copy this to chat)" >> "$GITHUB_STEP_SUMMARY"
+              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" 2>&1 | tee gradle-build.log; then
+            echo "### Build Error (copy this)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 60 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
+            grep -E "FAILED|^e: |ERROR:|FAILURE:|What went wrong:|Execution failed|^> " gradle-build.log | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || tail -n 30 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
