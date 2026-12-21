@@ -21,6 +21,26 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+
+      - name: Verify Android SDK 37.0 and licenses
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "cmdline-tools;latest" > /dev/null 2>&1 || true
+          sdkmanager "build-tools;37.0.0" "platforms;android-37.0" || sdkmanager "build-tools;37.0.0" "platforms;android-37" || {
+            echo "Could not install android-37.0 automatically. Available android-37 packages:"
+            sdkmanager --list | grep -i "android-37\|37.0" || true
+            exit 1
+          }
+          echo "Installed platforms:"
+          ls -la "$SDK_DIR/platforms" || true
+          echo "Installed build-tools:"
+          ls -la "$SDK_DIR/build-tools" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -48,7 +68,7 @@ jobs:
           echo "\`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload NYCLM Portal APK
         uses: actions/upload-artifact@v4
