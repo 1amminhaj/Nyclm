@@ -1,0 +1,6 @@
+{
+  "name": "NYCLM Portal",
+  "description": "Portal for National Youth Computer Literacy Mission and Coaching Center with unique IDs, separate Computer and Coaching sections, attendance, notes, assignments, documents, tuition fees, ID cards, certificates, and admin reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

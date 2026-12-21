@@ -1,0 +1,466 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.FolderShared
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Assignment
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.PortalRepository
+import com.example.data.performSignOut
+import com.example.model.UiState
+import com.example.model.UserProfile
+import com.example.model.UserRole
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.NyclmLogoEmblem
+import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CampusScreen
+import com.example.ui.screens.DocumentsAndCardsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.StudyScreen
+import com.example.ui.theme.NyclmTheme
+import com.example.viewmodel.PortalViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.collectLatest
+
+enum class PortalTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val tag: String
+) {
+    HOME("Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    STUDY("Study", Icons.Rounded.Assignment, Icons.Outlined.Assignment, "nav_study"),
+    VAULT("Vault", Icons.Rounded.FolderShared, Icons.Outlined.FolderShared, "nav_vault"),
+    CAMPUS("Campus", Icons.Rounded.EventAvailable, Icons.Outlined.EventAvailable, "nav_campus"),
+    ADMIN("Manage", Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_admin")
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            NyclmTheme {
+                NyclmPortalRoot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NyclmPortalRoot() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        val uid = user.uid
+        val context = LocalContext.current
+        key(uid) {
+            val viewModel: PortalViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        PortalViewModel(
+                            currentUserId = uid,
+                            repository = PortalRepository(context.applicationContext)
+                        )
+                    }
+                }
+            )
+            AuthenticatedPortalApp(
+                viewModel = viewModel,
+                fallbackName = user.displayName ?: "",
+                fallbackEmail = user.email ?: ""
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AuthenticatedPortalApp(
+    viewModel: PortalViewModel,
+    fallbackName: String,
+    fallbackEmail: String
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collectLatest { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val profileState by viewModel.profileState.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val selectedTrackFilter by viewModel.selectedTrackFilter.collectAsStateWithLifecycle()
+
+    val materialsState by viewModel.materialsState.collectAsStateWithLifecycle()
+    val assignmentsState by viewModel.assignmentsState.collectAsStateWithLifecycle()
+    val submissionsState by viewModel.submissionsState.collectAsStateWithLifecycle()
+    val documentsState by viewModel.myDocumentsState.collectAsStateWithLifecycle()
+    val attendanceState by viewModel.attendanceState.collectAsStateWithLifecycle()
+    val feesState by viewModel.feesState.collectAsStateWithLifecycle()
+    val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
+    val certificatesState by viewModel.certificatesState.collectAsStateWithLifecycle()
+    val allUsersState by viewModel.allUsersState.collectAsStateWithLifecycle()
+    val inspectedDocsState by viewModel.inspectedDocumentsState.collectAsStateWithLifecycle()
+
+    val onSignOut: () -> Unit = {
+        performSignOut(credentialManager, scope)
+    }
+
+    when (val state = profileState) {
+        is UiState.Loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+        is UiState.Error -> {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateCard(
+                    icon = Icons.Rounded.Person,
+                    title = "Could not load your profile",
+                    message = state.message
+                )
+            }
+        }
+        is UiState.Success -> {
+            val profile = state.data
+            if (profile == null) {
+                OnboardingScreen(
+                    initialName = fallbackName,
+                    userEmail = fallbackEmail,
+                    isBusy = isBusy,
+                    onSubmit = { name, track, course, batch, phone, guardian ->
+                        viewModel.completeOnboarding(name, track, course, batch, phone, guardian)
+                    },
+                    onSignOut = onSignOut
+                )
+            } else {
+                PortalScaffold(
+                    profile = profile,
+                    materials = (materialsState as? UiState.Success)?.data.orEmpty(),
+                    assignments = (assignmentsState as? UiState.Success)?.data.orEmpty(),
+                    submissions = (submissionsState as? UiState.Success)?.data.orEmpty(),
+                    documents = (documentsState as? UiState.Success)?.data.orEmpty(),
+                    attendance = (attendanceState as? UiState.Success)?.data.orEmpty(),
+                    fees = (feesState as? UiState.Success)?.data.orEmpty(),
+                    announcements = (announcementsState as? UiState.Success)?.data.orEmpty(),
+                    certificates = (certificatesState as? UiState.Success)?.data.orEmpty(),
+                    allUsers = (allUsersState as? UiState.Success)?.data.orEmpty(),
+                    inspectedDocs = (inspectedDocsState as? UiState.Success)?.data.orEmpty(),
+                    selectedTrackFilter = selectedTrackFilter,
+                    snackbarHostState = snackbarHostState,
+                    viewModel = viewModel,
+                    onSignOut = onSignOut
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PortalScaffold(
+    profile: UserProfile,
+    materials: List<com.example.model.StudyMaterial>,
+    assignments: List<com.example.model.Assignment>,
+    submissions: List<com.example.model.Submission>,
+    documents: List<com.example.model.StudentDocument>,
+    attendance: List<com.example.model.AttendanceRecord>,
+    fees: List<com.example.model.FeePayment>,
+    announcements: List<com.example.model.Announcement>,
+    certificates: List<com.example.model.CertificateRecord>,
+    allUsers: List<UserProfile>,
+    inspectedDocs: List<com.example.model.StudentDocument>,
+    selectedTrackFilter: com.example.model.TrackFilter,
+    snackbarHostState: SnackbarHostState,
+    viewModel: PortalViewModel,
+    onSignOut: () -> Unit
+) {
+    val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    val tabs = remember(isStaff) {
+        if (isStaff) PortalTab.entries
+        else listOf(PortalTab.HOME, PortalTab.STUDY, PortalTab.VAULT, PortalTab.CAMPUS)
+    }
+
+    var currentTab by remember { mutableStateOf(PortalTab.HOME) }
+    var showProfile by remember { mutableStateOf(false) }
+    var campusInitialTab by remember { mutableIntStateOf(0) }
+
+    BackHandler(enabled = showProfile || currentTab != PortalTab.HOME) {
+        if (showProfile) showProfile = false
+        else currentTab = PortalTab.HOME
+    }
+
+    val screenTitle = if (showProfile) "My Profile" else when (currentTab) {
+        PortalTab.HOME -> "NYCLM Portal"
+        PortalTab.STUDY -> "Notes & Assignments"
+        PortalTab.VAULT -> "Documents, ID & Certs"
+        PortalTab.CAMPUS -> "Attendance, Fees & Notices"
+        PortalTab.ADMIN -> "Manage & Reports"
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NyclmLogoEmblem(size = 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = screenTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { showProfile = !showProfile },
+                        modifier = Modifier.testTag("top_profile_button")
+                    ) {
+                        Icon(
+                            imageVector = if (showProfile) Icons.Rounded.Person else Icons.Outlined.Person,
+                            contentDescription = "Open Profile",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (!showProfile) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    windowInsets = WindowInsets.navigationBars
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = currentTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { currentTab = tab },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            },
+                            label = { Text(tab.label, maxLines = 1) },
+                            modifier = Modifier.testTag(tab.tag)
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (showProfile) {
+                ProfileScreen(
+                    profile = profile,
+                    onUpdateProfile = { name, track, course, batch, phone, guardian ->
+                        viewModel.updateMyProfile(name, track, course, batch, phone, guardian)
+                    },
+                    onCopiedId = { viewModel.emitMessage("Unique ID copied!") },
+                    onOpenDocs = {
+                        showProfile = false
+                        currentTab = PortalTab.VAULT
+                    },
+                    onSignOut = onSignOut
+                )
+            } else when (currentTab) {
+                PortalTab.HOME -> HomeScreen(
+                    profile = profile,
+                    documents = documents,
+                    assignments = assignments,
+                    submissions = submissions,
+                    attendance = attendance,
+                    fees = fees,
+                    announcements = announcements,
+                    selectedTrackFilter = selectedTrackFilter,
+                    onSelectTrackFilter = viewModel::setTrackFilter,
+                    onCopiedId = { viewModel.emitMessage("Unique ID copied!") },
+                    onNavigateToStudy = { track ->
+                        if (track != null) viewModel.setTrackFilter(track)
+                        currentTab = PortalTab.STUDY
+                    },
+                    onNavigateToDocs = { currentTab = PortalTab.VAULT },
+                    onNavigateToCampus = { idx ->
+                        campusInitialTab = idx
+                        currentTab = PortalTab.CAMPUS
+                    },
+                    onNavigateToAdmin = {
+                        if (isStaff) currentTab = PortalTab.ADMIN
+                    }
+                )
+
+                PortalTab.STUDY -> StudyScreen(
+                    profile = profile,
+                    materials = materials,
+                    assignments = assignments,
+                    submissions = submissions,
+                    selectedTrackFilter = selectedTrackFilter,
+                    onSelectTrackFilter = viewModel::setTrackFilter,
+                    onPublishMaterial = { title, subject, track, course, desc, content, fileName, extUrl ->
+                        viewModel.publishMaterial(profile, title, subject, track, course, desc, content, fileName, extUrl)
+                    },
+                    onCreateAssignment = { title, subject, track, course, instructions, dueDate, maxMarks ->
+                        viewModel.createAssignment(profile, title, subject, track, course, instructions, dueDate, maxMarks)
+                    },
+                    onSubmitAssignment = { asg, answer, file, link ->
+                        viewModel.submitAssignment(profile, asg, answer, file, link)
+                    },
+                    onGradeSubmission = { sub, marks, feedback ->
+                        viewModel.gradeSubmission(sub, profile.displayName, marks, feedback)
+                    },
+                    onMessage = viewModel::emitMessage
+                )
+
+                PortalTab.VAULT -> DocumentsAndCardsScreen(
+                    profile = profile,
+                    documents = documents,
+                    certificates = certificates,
+                    onUploadDocument = { docType, idNum, copied, notes ->
+                        viewModel.uploadDocument(profile, docType, idNum, copied, notes)
+                    },
+                    onMessage = viewModel::emitMessage
+                )
+
+                PortalTab.CAMPUS -> CampusScreen(
+                    initialTab = campusInitialTab,
+                    profile = profile,
+                    allUsers = allUsers,
+                    attendance = attendance,
+                    fees = fees,
+                    announcements = announcements,
+                    selectedTrackFilter = selectedTrackFilter,
+                    onSelectTrackFilter = viewModel::setTrackFilter,
+                    onMarkAttendance = { student, dateKey, status ->
+                        viewModel.markAttendance(profile, student, dateKey, status)
+                    },
+                    onSubmitFeePayment = { due, title, month, amount, method, txRef ->
+                        viewModel.submitFeePayment(profile, due, title, month, amount, method, txRef)
+                    },
+                    onPostAnnouncement = { title, body, cat, track, prio ->
+                        viewModel.postAnnouncement(profile, title, body, cat, track, prio)
+                    },
+                    onMessage = viewModel::emitMessage
+                )
+
+                PortalTab.ADMIN -> AdminScreen(
+                    currentProfile = profile,
+                    users = allUsers,
+                    attendance = attendance,
+                    submissions = submissions,
+                    fees = fees,
+                    certificates = certificates,
+                    inspectedDocuments = inspectedDocs,
+                    onInspectStudentDocs = viewModel::inspectStudentDocuments,
+                    onReviewDocument = viewModel::reviewDocument,
+                    onUpdateRoleAndTrack = viewModel::updateUserRoleAndTrack,
+                    onVerifyFee = viewModel::verifyFeePayment,
+                    onCreateFeeDue = viewModel::createFeeDue,
+                    onIssueCertificate = viewModel::issueCertificate,
+                    onMessage = viewModel::emitMessage
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,870 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.example.model.Announcement
+import com.example.model.AnnouncementCategory
+import com.example.model.AnnouncementPriority
+import com.example.model.Assignment
+import com.example.model.AttendanceRecord
+import com.example.model.AttendanceStatus
+import com.example.model.BOOTSTRAPPED_ADMIN_EMAIL
+import com.example.model.CenterTrack
+import com.example.model.CertificateRecord
+import com.example.model.DocStatus
+import com.example.model.DocType
+import com.example.model.FeePayment
+import com.example.model.FeeStatus
+import com.example.model.PaymentMethod
+import com.example.model.StudentDocument
+import com.example.model.StudyMaterial
+import com.example.model.Submission
+import com.example.model.SubmissionStatus
+import com.example.model.TrackFilter
+import com.example.model.UserProfile
+import com.example.model.UserRole
+import com.example.model.generateCertificateNumber
+import com.example.model.generateReceiptNumber
+import com.example.model.generateUniqueInstituteId
+import com.example.model.maskSensitiveNumber
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class PortalRepository(private val db: FirebaseFirestore) {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Please sign in with Google to continue.")
+
+    private fun <T> Flow<T>.handleFlowErrors(
+        operationType: OperationType,
+        path: String,
+        ownerUid: String
+    ): Flow<T> = catch { error ->
+        val fsError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsError == null && error is CancellationException) throw error
+        if (auth.currentUser?.uid == ownerUid) {
+            handleFirestoreError(fsError ?: error, operationType, path)
+        }
+        throw (fsError ?: error)
+    }
+
+    // --- USER PROFILE & STAFF ---
+
+    fun observeMyProfile(): Flow<UserProfile?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .handleFlowErrors(OperationType.GET, path, uid)
+        )
+    }
+
+    fun observeAllUsers(): Flow<List<UserProfile>> = flow {
+        val uid = requireUserId()
+        val path = "users"
+        emitAll(
+            db.collection("users")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.displayName.lowercase() }
+                }
+                .handleFlowErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    suspend fun createInitialProfile(
+        displayName: String,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String
+    ): Result<UserProfile> {
+        var docPath = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val user = auth.currentUser ?: error("Not signed in")
+            val email = user.email?.takeIf { it.isNotBlank() } ?: "$uid@nyclm.local"
+            val isBootstrappedAdmin = user.isEmailVerified && email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+            val assignedRole = if (isBootstrappedAdmin) UserRole.ADMIN else UserRole.STUDENT
+            val uniqueId = generateUniqueInstituteId(track, assignedRole)
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+
+            val cleanName = displayName.trim().take(100)
+            val cleanCourse = courseOrClass.trim().take(80)
+            val cleanBatch = batch.trim().take(60)
+            require(cleanName.length >= 2) { "Full name must be at least 2 characters." }
+            require(cleanCourse.isNotEmpty()) { "Please enter your course or class." }
+            require(cleanBatch.isNotEmpty()) { "Please enter your batch timing." }
+
+            val payload = mapOf(
+                "userId" to uid,
+                "uniqueId" to uniqueId,
+                "displayName" to cleanName,
+                "email" to email.take(160),
+                "role" to assignedRole.name,
+                "track" to track.name,
+                "courseOrClass" to cleanCourse,
+                "batch" to cleanBatch,
+                "phone" to phone.trim().take(24).ifBlank { null },
+                "guardianName" to guardianName.trim().take(100).ifBlank { null },
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            docRef.set(payload).await()
+            Result.success(
+                UserProfile(
+                    id = uid,
+                    userId = uid,
+                    uniqueId = uniqueId,
+                    displayName = cleanName,
+                    email = email,
+                    role = assignedRole.name,
+                    track = track.name,
+                    courseOrClass = cleanCourse,
+                    batch = cleanBatch,
+                    phone = phone.trim().take(24),
+                    guardianName = guardianName.trim().take(100)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMyProfile(
+        displayName: String,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String
+    ): Result<Unit> {
+        var docPath = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            val cleanName = displayName.trim().take(100)
+            require(cleanName.length >= 2) { "Full name must be at least 2 characters." }
+            val payload = mapOf(
+                "displayName" to cleanName,
+                "track" to track.name,
+                "courseOrClass" to courseOrClass.trim().ifBlank { "General" }.take(80),
+                "batch" to batch.trim().ifBlank { "Regular" }.take(60),
+                "phone" to phone.trim().take(24),
+                "guardianName" to guardianName.trim().take(100),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserRoleAndTrack(
+        targetUid: String,
+        newRole: UserRole,
+        newTrack: CenterTrack,
+        newBatch: String
+    ): Result<Unit> {
+        var docPath = "users/$targetUid"
+        return try {
+            val adminUid = requireUserId()
+            require(targetUid.isNotBlank()) { "Target user ID required." }
+            val batch = db.batch()
+            val userRef = db.collection("users").document(targetUid)
+            docPath = userRef.path
+            batch.update(
+                userRef,
+                mapOf(
+                    "role" to newRole.name,
+                    "track" to newTrack.name,
+                    "batch" to newBatch.trim().ifBlank { "Regular" }.take(60),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val staffRef = db.collection("staff").document(targetUid)
+            if (newRole == UserRole.TEACHER || newRole == UserRole.ADMIN) {
+                batch.set(
+                    staffRef,
+                    mapOf(
+                        "userId" to targetUid,
+                        "role" to newRole.name,
+                        "assignedBy" to adminUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.delete(staffRef)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- VERIFICATION DOCUMENTS ---
+
+    fun observeDocuments(studentUid: String): Flow<List<StudentDocument>> = flow {
+        val uid = requireUserId()
+        val path = "users/$studentUid/documents"
+        emitAll(
+            db.collection("users").document(studentUid).collection("documents")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StudentDocument::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .handleFlowErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    suspend fun uploadStudentDocument(
+        profile: UserProfile,
+        docType: DocType,
+        rawIdNumber: String,
+        copiedFile: CopiedLocalFile,
+        notes: String
+    ): Result<Unit> {
+        var docPath = "users/${profile.userId}/documents/${docType.name}"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+                .collection("documents").document(docType.name)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            val masked = maskSensitiveNumber(rawIdNumber, docType)
+
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "studentUid" to uid,
+                    "studentUniqueId" to profile.uniqueId,
+                    "docType" to docType.name,
+                    "maskedIdNumber" to masked.ifBlank { null },
+                    "fileName" to copiedFile.fileName.take(180),
+                    "mimeType" to copiedFile.mimeType.take(100),
+                    "fileSizeBytes" to copiedFile.sizeBytes.coerceAtLeast(0L),
+                    "localFilePath" to copiedFile.localPath.take(500),
+                    "notes" to notes.trim().take(500).ifBlank { null },
+                    "status" to DocStatus.PENDING.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(payload).await()
+            } else {
+                val payload = mapOf(
+                    "maskedIdNumber" to masked,
+                    "fileName" to copiedFile.fileName.take(180),
+                    "mimeType" to copiedFile.mimeType.take(100),
+                    "fileSizeBytes" to copiedFile.sizeBytes.coerceAtLeast(0L),
+                    "localFilePath" to copiedFile.localPath.take(500),
+                    "notes" to notes.trim().take(500),
+                    "status" to DocStatus.PENDING.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
+
+            if (docType == DocType.PHOTO) {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "photoLocalUri" to copiedFile.localPath.take(500),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewStudentDocument(
+        studentUid: String,
+        docType: DocType,
+        status: DocStatus,
+        remarks: String
+    ): Result<Unit> {
+        val docPath = "users/$studentUid/documents/${docType.name}"
+        return try {
+            requireUserId()
+            db.collection("users").document(studentUid)
+                .collection("documents").document(docType.name)
+                .update(
+                    mapOf(
+                        "status" to status.name,
+                        "reviewerRemarks" to remarks.trim().take(400),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- STUDY MATERIALS ---
+
+    fun observeMaterials(): Flow<List<StudyMaterial>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("materials")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { it.toObjects(StudyMaterial::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .handleFlowErrors(OperationType.LIST, "materials", uid)
+        )
+    }
+
+    suspend fun publishMaterial(
+        author: UserProfile,
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        courseOrClass: String,
+        description: String,
+        contentBody: String,
+        fileName: String,
+        externalUrl: String
+    ): Result<Unit> {
+        var docPath = "materials"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("materials").document()
+            docPath = ref.path
+            val safeTitle = title.trim().take(140)
+            require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+            require(contentBody.trim().length >= 2) { "Please add study notes content." }
+            val safeFile = fileName.trim().ifBlank { "${safeTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_")}.txt" }.take(140)
+            val payload = mapOf(
+                "title" to safeTitle,
+                "subject" to subject.trim().ifBlank { "General" }.take(80),
+                "track" to track.name,
+                "courseOrClass" to courseOrClass.trim().ifBlank { "All Batches" }.take(80),
+                "description" to description.trim().ifBlank { safeTitle }.take(600),
+                "contentBody" to contentBody.trim().take(20000),
+                "fileName" to safeFile,
+                "externalUrl" to externalUrl.trim().take(500).ifBlank { null },
+                "authorUid" to uid,
+                "authorName" to author.displayName.take(100),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- ASSIGNMENTS & SUBMISSIONS ---
+
+    fun observeAssignments(): Flow<List<Assignment>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("assignments")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { it.toObjects(Assignment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .handleFlowErrors(OperationType.LIST, "assignments", uid)
+        )
+    }
+
+    suspend fun createAssignment(
+        author: UserProfile,
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        courseOrClass: String,
+        instructions: String,
+        dueDateText: String,
+        maxMarks: Long
+    ): Result<Unit> {
+        var docPath = "assignments"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("assignments").document()
+            docPath = ref.path
+            val safeTitle = title.trim().take(140)
+            require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+            val payload = mapOf(
+                "title" to safeTitle,
+                "subject" to subject.trim().ifBlank { "General" }.take(80),
+                "track" to track.name,
+                "courseOrClass" to courseOrClass.trim().ifBlank { "All Batches" }.take(80),
+                "instructions" to instructions.trim().ifBlank { "Complete and upload your work before the due date." }.take(4000),
+                "dueDateText" to dueDateText.trim().ifBlank { "31 Dec 2026" }.take(40),
+                "maxMarks" to maxMarks.coerceIn(1L, 1000L),
+                "authorUid" to uid,
+                "authorName" to author.displayName.take(100),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSubmissions(isStaff: Boolean): Flow<List<Submission>> = flow {
+        val uid = requireUserId()
+        val query = if (isStaff) {
+            db.collection("submissions")
+        } else {
+            db.collection("submissions").whereEqualTo("studentUid", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(Submission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .handleFlowErrors(OperationType.LIST, "submissions", uid)
+        )
+    }
+
+    suspend fun submitAssignment(
+        student: UserProfile,
+        assignment: Assignment,
+        answerText: String,
+        copiedFile: CopiedLocalFile?,
+        externalLink: String
+    ): Result<Unit> {
+        val subId = "sub_${assignment.id}_${student.userId}".replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
+        val docPath = "submissions/$subId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("submissions").document(subId)
+            val existing = ref.get().await()
+            val safeAnswer = answerText.trim().ifBlank { "Completed assignment file attached." }.take(6000)
+            val fileName = (copiedFile?.fileName ?: "written_submission.txt").take(180)
+            val resolvedTrack = if (assignment.track == "ALL") student.trackEnum.name else assignment.track
+
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "assignmentId" to assignment.id,
+                    "assignmentTitle" to assignment.title.take(140),
+                    "track" to resolvedTrack,
+                    "studentUid" to uid,
+                    "studentUniqueId" to student.uniqueId,
+                    "studentName" to student.displayName.take(100),
+                    "answerText" to safeAnswer,
+                    "fileName" to fileName,
+                    "mimeType" to copiedFile?.mimeType?.take(100),
+                    "fileSizeBytes" to copiedFile?.sizeBytes,
+                    "localFilePath" to copiedFile?.localPath?.take(500),
+                    "externalLink" to externalLink.trim().take(500).ifBlank { null },
+                    "status" to SubmissionStatus.SUBMITTED.name,
+                    "maxMarks" to assignment.maxMarks.coerceIn(1L, 1000L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                ref.set(payload).await()
+            } else {
+                val payload = mapOf(
+                    "answerText" to safeAnswer,
+                    "fileName" to fileName,
+                    "mimeType" to (copiedFile?.mimeType ?: "text/plain").take(100),
+                    "fileSizeBytes" to (copiedFile?.sizeBytes ?: 0L),
+                    "localFilePath" to (copiedFile?.localPath ?: "").take(500),
+                    "externalLink" to externalLink.trim().take(500),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.update(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun gradeSubmission(
+        submission: Submission,
+        graderName: String,
+        marksObtained: Long,
+        feedback: String
+    ): Result<Unit> {
+        val docPath = "submissions/${submission.id}"
+        return try {
+            requireUserId()
+            val boundedMarks = marksObtained.coerceIn(0L, submission.maxMarks)
+            db.collection("submissions").document(submission.id)
+                .update(
+                    mapOf(
+                        "status" to SubmissionStatus.GRADED.name,
+                        "marksObtained" to boundedMarks,
+                        "feedback" to feedback.trim().take(1000),
+                        "gradedByName" to graderName.trim().ifBlank { "Faculty" }.take(100),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- ATTENDANCE ---
+
+    fun observeAttendance(isStaff: Boolean): Flow<List<AttendanceRecord>> = flow {
+        val uid = requireUserId()
+        val query = if (isStaff) {
+            db.collection("attendance")
+        } else {
+            db.collection("attendance").whereEqualTo("studentUid", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.dateKey }
+                }
+                .handleFlowErrors(OperationType.LIST, "attendance", uid)
+        )
+    }
+
+    suspend fun markAttendance(
+        marker: UserProfile,
+        student: UserProfile,
+        dateKey: String,
+        status: AttendanceStatus,
+        remarks: String = ""
+    ): Result<Unit> {
+        val recordId = "${dateKey}_${student.userId}".replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
+        val docPath = "attendance/$recordId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("attendance").document(recordId)
+            val existing = ref.get().await()
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "studentUid" to student.userId,
+                    "studentUniqueId" to student.uniqueId,
+                    "studentName" to student.displayName.take(100),
+                    "track" to student.trackEnum.name,
+                    "batch" to student.batch.ifBlank { "Regular" }.take(60),
+                    "dateKey" to dateKey,
+                    "status" to status.name,
+                    "markedByUid" to uid,
+                    "markedByName" to marker.displayName.take(100),
+                    "remarks" to remarks.trim().take(240).ifBlank { null },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                ref.set(payload).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "status" to status.name,
+                        "remarks" to remarks.trim().take(240),
+                        "markedByUid" to uid,
+                        "markedByName" to marker.displayName.take(100),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- ANNOUNCEMENTS ---
+
+    fun observeAnnouncements(): Flow<List<Announcement>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("announcements")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { it.toObjects(Announcement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .handleFlowErrors(OperationType.LIST, "announcements", uid)
+        )
+    }
+
+    suspend fun postAnnouncement(
+        author: UserProfile,
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority
+    ): Result<Unit> {
+        var docPath = "announcements"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("announcements").document()
+            docPath = ref.path
+            val safeTitle = title.trim().take(140)
+            require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+            val payload = mapOf(
+                "title" to safeTitle,
+                "body" to body.trim().ifBlank { safeTitle }.take(2500),
+                "category" to category.name,
+                "track" to track.name,
+                "priority" to priority.name,
+                "authorUid" to uid,
+                "authorName" to author.displayName.take(100),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- TUITION FEES & PAYMENT HISTORY ---
+
+    fun observeFees(isStaff: Boolean): Flow<List<FeePayment>> = flow {
+        val uid = requireUserId()
+        val query = if (isStaff) {
+            db.collection("fees")
+        } else {
+            db.collection("fees").whereEqualTo("studentUid", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(FeePayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .handleFlowErrors(OperationType.LIST, "fees", uid)
+        )
+    }
+
+    suspend fun submitStudentFeePayment(
+        student: UserProfile,
+        existingDue: FeePayment?,
+        title: String,
+        monthLabel: String,
+        amountInr: Long,
+        method: PaymentMethod,
+        transactionRef: String
+    ): Result<Unit> {
+        var docPath = "fees"
+        return try {
+            val uid = requireUserId()
+            val safeRef = transactionRef.trim().take(120)
+            require(safeRef.length >= 4) { "Enter a valid transaction / UTR reference ID." }
+            if (existingDue != null) {
+                val ref = db.collection("fees").document(existingDue.id)
+                docPath = ref.path
+                ref.update(
+                    mapOf(
+                        "status" to FeeStatus.PENDING_VERIFICATION.name,
+                        "paymentMethod" to method.name,
+                        "transactionRef" to safeRef,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val ref = db.collection("fees").document()
+                docPath = ref.path
+                val payload = mapOf(
+                    "studentUid" to uid,
+                    "studentUniqueId" to student.uniqueId,
+                    "studentName" to student.displayName.take(100),
+                    "track" to student.trackEnum.name,
+                    "title" to title.trim().ifBlank { "Monthly Tuition Fee" }.take(120),
+                    "monthLabel" to monthLabel.trim().ifBlank { "Dec 2026" }.take(40),
+                    "amountInr" to amountInr.coerceIn(1L, 500000L),
+                    "status" to FeeStatus.PENDING_VERIFICATION.name,
+                    "paymentMethod" to method.name,
+                    "transactionRef" to safeRef,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createFeeDue(
+        student: UserProfile,
+        title: String,
+        monthLabel: String,
+        amountInr: Long
+    ): Result<Unit> {
+        var docPath = "fees"
+        return try {
+            requireUserId()
+            val ref = db.collection("fees").document()
+            docPath = ref.path
+            val payload = mapOf(
+                "studentUid" to student.userId,
+                "studentUniqueId" to student.uniqueId,
+                "studentName" to student.displayName.take(100),
+                "track" to student.trackEnum.name,
+                "title" to title.trim().ifBlank { "Tuition Fee" }.take(120),
+                "monthLabel" to monthLabel.trim().ifBlank { "Dec 2026" }.take(40),
+                "amountInr" to amountInr.coerceIn(1L, 500000L),
+                "status" to FeeStatus.DUE.name,
+                "paymentMethod" to PaymentMethod.NONE.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyFeePayment(fee: FeePayment, markPaid: Boolean): Result<Unit> {
+        val docPath = "fees/${fee.id}"
+        return try {
+            requireUserId()
+            val receipt = if (markPaid) fee.receiptNo.ifBlank { generateReceiptNumber() } else fee.receiptNo
+            db.collection("fees").document(fee.id).update(
+                mapOf(
+                    "status" to if (markPaid) FeeStatus.PAID.name else FeeStatus.DUE.name,
+                    "receiptNo" to receipt,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- CERTIFICATES ---
+
+    fun observeCertificates(isStaff: Boolean): Flow<List<CertificateRecord>> = flow {
+        val uid = requireUserId()
+        val query = if (isStaff) {
+            db.collection("certificates")
+        } else {
+            db.collection("certificates").whereEqualTo("studentUid", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(CertificateRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .handleFlowErrors(OperationType.LIST, "certificates", uid)
+        )
+    }
+
+    suspend fun issueCertificate(
+        student: UserProfile,
+        courseName: String,
+        duration: String,
+        grade: String,
+        percentage: Long,
+        issueDate: String
+    ): Result<Unit> {
+        var docPath = "certificates"
+        return try {
+            val adminUid = requireUserId()
+            val ref = db.collection("certificates").document()
+            docPath = ref.path
+            val payload = mapOf(
+                "studentUid" to student.userId,
+                "studentUniqueId" to student.uniqueId,
+                "studentName" to student.displayName.take(100),
+                "track" to student.trackEnum.name,
+                "courseName" to courseName.trim().ifBlank { student.courseOrClass }.take(120),
+                "duration" to duration.trim().ifBlank { "12 Months" }.take(40),
+                "grade" to grade.trim().ifBlank { "A" }.take(20),
+                "percentage" to percentage.coerceIn(0L, 100L),
+                "certificateNo" to generateCertificateNumber(),
+                "issueDate" to issueDate.trim().ifBlank { "20 Dec 2026" }.take(40),
+                "issuedByUid" to adminUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+}

@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account profile with unique institute ID, role, and Computer or Coaching track.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID owning this profile." },
+        "uniqueId": { "type": "string", "description": "Institute unique ID such as NYC-2026-4F8A or CCH-2026-7B2C." },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["STUDENT", "TEACHER", "ADMIN"] },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "courseOrClass": { "type": "string" },
+        "batch": { "type": "string" },
+        "phone": { "type": "string" },
+        "guardianName": { "type": "string" },
+        "photoLocalUri": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written with FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Written with FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "uniqueId", "displayName", "email", "role", "track", "courseOrClass", "batch", "createdAt", "updatedAt"]
+    },
+    "StaffMarker": {
+      "title": "StaffMarker",
+      "description": "Admin-managed role marker granting TEACHER or ADMIN staff capabilities.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["TEACHER", "ADMIN"] },
+        "assignedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "StudentDocument": {
+      "title": "StudentDocument",
+      "description": "Verification document metadata for Aadhaar Card, APAAR ID, Photo, or Result.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "studentUniqueId": { "type": "string" },
+        "docType": { "type": "string", "enum": ["AADHAAR", "APAAR", "PHOTO", "RESULT"] },
+        "maskedIdNumber": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "localFilePath": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
+        "reviewerRemarks": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentUniqueId", "docType", "fileName", "mimeType", "fileSizeBytes", "status", "createdAt", "updatedAt"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Notes and downloadable study materials published by Admin or Teacher.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING", "ALL"] },
+        "courseOrClass": { "type": "string" },
+        "description": { "type": "string" },
+        "contentBody": { "type": "string" },
+        "fileName": { "type": "string" },
+        "externalUrl": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "track", "courseOrClass", "description", "contentBody", "fileName", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Course assignment published by Admin or Teacher for Computer or Coaching students.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING", "ALL"] },
+        "courseOrClass": { "type": "string" },
+        "instructions": { "type": "string" },
+        "dueDateText": { "type": "string" },
+        "maxMarks": { "type": "integer" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "track", "courseOrClass", "instructions", "dueDateText", "maxMarks", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student's completed assignment upload and teacher's grading record.",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string" },
+        "assignmentTitle": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "studentUid": { "type": "string" },
+        "studentUniqueId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "answerText": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "localFilePath": { "type": "string" },
+        "externalLink": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUBMITTED", "GRADED"] },
+        "marksObtained": { "type": "integer" },
+        "maxMarks": { "type": "integer" },
+        "feedback": { "type": "string" },
+        "gradedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assignmentId", "assignmentTitle", "track", "studentUid", "studentUniqueId", "studentName", "answerText", "fileName", "status", "maxMarks", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily student attendance marked by teacher or admin.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "studentUniqueId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "batch": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "status": { "type": "string", "enum": ["PRESENT", "ABSENT", "LATE"] },
+        "markedByUid": { "type": "string" },
+        "markedByName": { "type": "string" },
+        "remarks": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentUniqueId", "studentName", "track", "batch", "dateKey", "status", "markedByUid", "markedByName", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official notices and notifications from the coaching and computer center.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["GENERAL", "EXAM", "HOLIDAY", "FEE", "BATCH"] },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING", "ALL"] },
+        "priority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "category", "track", "priority", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "FeePayment": {
+      "title": "FeePayment",
+      "description": "Student tuition fee dues, online UPI/Card submission references, and verified receipts.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "studentUniqueId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "title": { "type": "string" },
+        "monthLabel": { "type": "string" },
+        "amountInr": { "type": "integer" },
+        "status": { "type": "string", "enum": ["DUE", "PENDING_VERIFICATION", "PAID"] },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "CARD", "NETBANKING", "CASH", "NONE"] },
+        "transactionRef": { "type": "string" },
+        "receiptNo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentUniqueId", "studentName", "track", "title", "monthLabel", "amountInr", "status", "paymentMethod", "createdAt", "updatedAt"]
+    },
+    "CertificateRecord": {
+      "title": "CertificateRecord",
+      "description": "Issued completion certificate record for Computer Center students.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "studentUniqueId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "courseName": { "type": "string" },
+        "duration": { "type": "string" },
+        "grade": { "type": "string" },
+        "percentage": { "type": "integer" },
+        "certificateNo": { "type": "string" },
+        "issueDate": { "type": "string" },
+        "issuedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentUniqueId", "studentName", "track", "courseName", "duration", "grade", "percentage", "certificateNo", "issueDate", "issuedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing unique ID, role, track, and personal details."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/StudentDocument" },
+      "description": "Owner-isolated student verification documents (Aadhaar, APAAR, Photo, Result)."
+    },
+    "/staff/{userId}": {
+      "schema": { "$ref": "#/entities/StaffMarker" },
+      "description": "Admin-managed role markers for TEACHER and ADMIN verification."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Institute study notes and materials segmented by Computer/Coaching/All."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Assignments published by teachers and admins."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Completed assignments submitted by students and graded by staff."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily student attendance records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Official institute notices and notifications."
+    },
+    "/fees/{feeId}": {
+      "schema": { "$ref": "#/entities/FeePayment" },
+      "description": "Student tuition fee obligations, payment references, and receipts."
+    },
+    "/certificates/{certId}": {
+      "schema": { "$ref": "#/entities/CertificateRecord" },
+      "description": "Official Computer Center completion certificates."
+    }
+  }
+}

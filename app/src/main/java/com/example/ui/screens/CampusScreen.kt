@@ -1,0 +1,793 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.model.Announcement
+import com.example.model.AnnouncementCategory
+import com.example.model.AnnouncementPriority
+import com.example.model.AttendanceRecord
+import com.example.model.AttendanceStatus
+import com.example.model.FeePayment
+import com.example.model.FeeStatus
+import com.example.model.PaymentMethod
+import com.example.model.TrackFilter
+import com.example.model.UserProfile
+import com.example.model.UserRole
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TrackBadge
+import com.example.ui.components.TrackFilterBar
+import com.example.ui.theme.CrestGoldContainer
+import com.example.ui.theme.MissionEmerald
+import com.example.ui.theme.MissionEmeraldContainer
+import com.example.ui.theme.MissionEmeraldDark
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.RoyalNavy
+import com.example.ui.theme.RoyalNavyContainer
+import com.example.ui.theme.RoyalNavyDark
+import com.example.ui.theme.SaffronAmber
+import com.example.ui.theme.SaffronAmberContainer
+import com.example.ui.theme.SaffronAmberDark
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusErrorContainer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun CampusScreen(
+    initialTab: Int,
+    profile: UserProfile,
+    allUsers: List<UserProfile>,
+    attendance: List<AttendanceRecord>,
+    fees: List<FeePayment>,
+    announcements: List<Announcement>,
+    selectedTrackFilter: TrackFilter,
+    onSelectTrackFilter: (TrackFilter) -> Unit,
+    onMarkAttendance: (student: UserProfile, dateKey: String, status: AttendanceStatus) -> Unit,
+    onSubmitFeePayment: (
+        existingDue: FeePayment?,
+        title: String,
+        monthLabel: String,
+        amountInr: Long,
+        method: PaymentMethod,
+        txRef: String
+    ) -> Unit,
+    onPostAnnouncement: (
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority
+    ) -> Unit,
+    onMessage: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    var selectedTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    LaunchedEffect(initialTab) {
+        selectedTab = initialTab.coerceIn(0, 2)
+    }
+
+    var payDialogTarget by remember { mutableStateOf<FeePayment?>(null) }
+    var showNewFeeDialog by remember { mutableStateOf(false) }
+    var showNoticeDialog by remember { mutableStateOf(false) }
+    val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            PrimaryTabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("Attendance", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_attendance")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("Fees", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_fees")
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("Notices", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_notices")
+                )
+            }
+
+            when (selectedTab) {
+                0 -> {
+                    val studentList = remember(allUsers, selectedTrackFilter) {
+                        allUsers.filter { it.roleEnum == UserRole.STUDENT && selectedTrackFilter.matches(it.track) }
+                    }
+                    val displayRecords = remember(attendance, isStaff, profile.userId, selectedTrackFilter) {
+                        attendance.filter {
+                            (isStaff || it.studentUid == profile.userId) && selectedTrackFilter.matches(it.track)
+                        }
+                    }
+                    val present = displayRecords.count { it.statusEnum == AttendanceStatus.PRESENT }
+                    val late = displayRecords.count { it.statusEnum == AttendanceStatus.LATE }
+                    val absent = displayRecords.count { it.statusEnum == AttendanceStatus.ABSENT }
+                    val pct = if (displayRecords.isEmpty()) 0 else ((present + late) * 100) / displayRecords.size
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (isStaff) {
+                            item {
+                                TrackFilterBar(selected = selectedTrackFilter, onSelected = onSelectTrackFilter)
+                            }
+                        }
+
+                        // Summary ring card
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(78.dp)) {
+                                        CircularProgressIndicator(
+                                            progress = { pct / 100f },
+                                            modifier = Modifier.fillMaxSize(),
+                                            color = if (pct >= 75) MissionEmerald else SaffronAmber,
+                                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            strokeWidth = 8.dp
+                                        )
+                                        Text(
+                                            text = if (displayRecords.isEmpty()) "—" else "$pct%",
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            if (isStaff) "Attendance Overview" else "Your Attendance Record",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            StatusPill("P: $present", MissionEmeraldContainer, MissionEmeraldDark)
+                                            StatusPill("L: $late", CrestGoldContainer, Color(0xFF5A3E00))
+                                            StatusPill("A: $absent", StatusErrorContainer, StatusError)
+                                        }
+                                        Text(
+                                            "Today: $todayKey",
+                                            fontFamily = MonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Staff Quick Mark Roster
+                        if (isStaff) {
+                            item {
+                                Text(
+                                    "Mark Today's Attendance ($todayKey)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            if (studentList.isEmpty()) {
+                                item {
+                                    EmptyStateCard(
+                                        icon = Icons.Rounded.EventAvailable,
+                                        title = "No students registered yet",
+                                        message = "Registered Computer & Coaching students will appear here for daily attendance."
+                                    )
+                                }
+                            } else {
+                                items(studentList, key = { "roster_${it.userId}" }) { student ->
+                                    val todayEntry = attendance.firstOrNull {
+                                        it.studentUid == student.userId && it.dateKey == todayKey
+                                    }
+                                    AttendanceRosterCard(
+                                        student = student,
+                                        currentStatus = todayEntry?.statusEnum,
+                                        onSelect = { st -> onMarkAttendance(student, todayKey, st) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Attendance History Log
+                        item {
+                            Text(
+                                "Attendance History",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        if (displayRecords.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Rounded.EventAvailable,
+                                    title = "No attendance records yet",
+                                    message = "Daily Present, Late, and Absent entries marked by your faculty will appear here."
+                                )
+                            }
+                        } else {
+                            items(displayRecords, key = { it.id }) { rec ->
+                                AttendanceLogCard(rec = rec, showStudentName = isStaff)
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    val paidTotal = fees.filter { it.statusEnum == FeeStatus.PAID }.sumOf { it.amountInr }
+                    val pendingTotal = fees.filter { it.statusEnum == FeeStatus.PENDING_VERIFICATION }.sumOf { it.amountInr }
+                    val dueTotal = fees.filter { it.statusEnum == FeeStatus.DUE }.sumOf { it.amountInr }
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = RoyalNavy)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("Tuition Fee Summary", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        FeeSummaryCol("Paid", "₹$paidTotal", MissionEmeraldContainer)
+                                        FeeSummaryCol("Pending", "₹$pendingTotal", CrestGoldContainer)
+                                        FeeSummaryCol("Due", "₹$dueTotal", SaffronAmberContainer)
+                                    }
+                                    Button(
+                                        onClick = { showNewFeeDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = RoyalNavyDark),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("pay_fee_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Pay Tuition Fee Online")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (fees.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Rounded.ReceiptLong,
+                                    title = "No payment history yet",
+                                    message = "Submit an online tuition fee payment or check back when your monthly fee due is posted."
+                                )
+                            }
+                        } else {
+                            items(fees, key = { it.id }) { fee ->
+                                FeeItemCard(
+                                    fee = fee,
+                                    showStudent = isStaff,
+                                    onPayDue = { payDialogTarget = fee }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    val filteredNotices = announcements.filter { selectedTrackFilter.matches(it.track) }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            TrackFilterBar(selected = selectedTrackFilter, onSelected = onSelectTrackFilter)
+                        }
+                        if (filteredNotices.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Rounded.Campaign,
+                                    title = "No announcements yet",
+                                    message = if (isStaff) "Tap + to post exam schedules, holiday alerts, or batch updates."
+                                    else "Important notices from the coaching and computer center will appear here."
+                                )
+                            }
+                        } else {
+                            items(filteredNotices, key = { it.id }) { notice ->
+                                AnnouncementRowCard(notice = notice)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isStaff && selectedTab == 2) {
+            FloatingActionButton(
+                onClick = { showNoticeDialog = true },
+                containerColor = RoyalNavy,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .testTag("post_notice_fab")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Post Announcement")
+            }
+        }
+    }
+
+    // Pay existing due or new payment dialog
+    if (showNewFeeDialog || payDialogTarget != null) {
+        PayTuitionFeeDialog(
+            existingDue = payDialogTarget,
+            studentName = profile.displayName,
+            onDismiss = {
+                showNewFeeDialog = false
+                payDialogTarget = null
+            },
+            onSubmit = { title, month, amount, method, txRef ->
+                onSubmitFeePayment(payDialogTarget, title, month, amount, method, txRef)
+                showNewFeeDialog = false
+                payDialogTarget = null
+            },
+            onMessage = onMessage
+        )
+    }
+
+    if (showNoticeDialog) {
+        PostAnnouncementDialog(
+            onDismiss = { showNoticeDialog = false },
+            onPost = { title, body, category, track, priority ->
+                onPostAnnouncement(title, body, category, track, priority)
+                showNoticeDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun FeeSummaryCol(label: String, value: String, color: Color) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFFD6E2FF))
+        Text(
+            value,
+            fontFamily = MonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleLarge,
+            color = color
+        )
+    }
+}
+
+@Composable
+private fun AttendanceRosterCard(
+    student: UserProfile,
+    currentStatus: AttendanceStatus?,
+    onSelect: (AttendanceStatus) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(student.displayName, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${student.uniqueId} • ${student.batch}",
+                        fontFamily = MonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TrackBadge(student.track)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AttendanceStatus.entries.forEach { st ->
+                    val active = currentStatus == st
+                    val bg = when (st) {
+                        AttendanceStatus.PRESENT -> MissionEmerald
+                        AttendanceStatus.LATE -> Color(0xFFB45309)
+                        AttendanceStatus.ABSENT -> StatusError
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(st) },
+                        color = if (active) bg else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                st.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttendanceLogCard(rec: AttendanceRecord, showStudentName: Boolean) {
+    val (bg, fg) = when (rec.statusEnum) {
+        AttendanceStatus.PRESENT -> MissionEmeraldContainer to MissionEmeraldDark
+        AttendanceStatus.LATE -> CrestGoldContainer to Color(0xFF5A3E00)
+        AttendanceStatus.ABSENT -> StatusErrorContainer to StatusError
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    if (showStudentName) "${rec.studentName} (${rec.dateKey})" else rec.dateKey,
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    "${rec.batch} • marked by ${rec.markedByName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            StatusPill(rec.statusEnum.label, bg, fg)
+        }
+    }
+}
+
+@Composable
+private fun FeeItemCard(
+    fee: FeePayment,
+    showStudent: Boolean,
+    onPayDue: () -> Unit
+) {
+    val (bg, fg) = when (fee.statusEnum) {
+        FeeStatus.PAID -> MissionEmeraldContainer to MissionEmeraldDark
+        FeeStatus.PENDING_VERIFICATION -> CrestGoldContainer to Color(0xFF5A3E00)
+        FeeStatus.DUE -> SaffronAmberContainer to SaffronAmberDark
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(fee.title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (showStudent) "${fee.studentName} • ${fee.monthLabel}" else fee.monthLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "₹${fee.amountInr}",
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RoyalNavy
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(
+                    text = fee.statusEnum.label,
+                    containerColor = bg,
+                    contentColor = fg,
+                    icon = if (fee.statusEnum == FeeStatus.PAID) Icons.Rounded.CheckCircle else null
+                )
+                if (fee.statusEnum == FeeStatus.DUE && !showStudent) {
+                    FilledTonalButton(onClick = onPayDue) { Text("Pay Now") }
+                } else if (fee.receiptNo.isNotBlank()) {
+                    Text(
+                        "Receipt: ${fee.receiptNo}",
+                        fontFamily = MonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MissionEmeraldDark
+                    )
+                }
+            }
+            if (fee.transactionRef.isNotBlank()) {
+                Text(
+                    "Ref (${fee.methodEnum.label}): ${fee.transactionRef}",
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PayTuitionFeeDialog(
+    existingDue: FeePayment?,
+    studentName: String,
+    onDismiss: () -> Unit,
+    onSubmit: (String, String, Long, PaymentMethod, String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var title by remember { mutableStateOf(existingDue?.title ?: "Monthly Tuition Fee") }
+    var month by remember { mutableStateOf(existingDue?.monthLabel ?: SimpleDateFormat("MMM yyyy", Locale.US).format(Date())) }
+    var amount by remember { mutableStateOf(existingDue?.amountInr?.toString() ?: "800") }
+    var method by remember { mutableStateOf(PaymentMethod.UPI) }
+    var txRef by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Online Tuition Fee Payment") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CrestGoldContainer.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        "Complete payment via your UPI/Bank app, then submit the UTR/Transaction ID below. Admin will verify and issue your official receipt.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF5A3E00),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    enabled = existingDue == null,
+                    label = { Text("Fee Description") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = month,
+                        onValueChange = { month = it },
+                        enabled = existingDue == null,
+                        label = { Text("Month") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = amount,
+                        onValueChange = { amount = it.filter { ch -> ch.isDigit() } },
+                        enabled = existingDue == null,
+                        label = { Text("Amount (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(PaymentMethod.UPI, PaymentMethod.CARD, PaymentMethod.NETBANKING).forEach { m ->
+                        if (method == m) {
+                            Button(
+                                onClick = { method = m },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                            ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { method = m },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                            ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                }
+                if (method == PaymentMethod.UPI) {
+                    OutlinedButton(
+                        onClick = {
+                            val amt = amount.toLongOrNull() ?: 0L
+                            val upiUri = Uri.parse(
+                                "upi://pay?pa=nyclm@upi&pn=NYCLM%20Center&am=$amt&cu=INR&tn=${Uri.encode("$studentName $month Fee")}"
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW, upiUri)
+                            runCatching { context.startActivity(intent) }
+                                .onFailure { onMessage("No UPI app detected. Enter your payment reference after paying.") }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open UPI App to Pay ₹$amount")
+                    }
+                }
+                OutlinedTextField(
+                    value = txRef,
+                    onValueChange = { txRef = it },
+                    label = { Text("UTR / Transaction Reference ID *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSubmit(title, month, amount.toLongOrNull() ?: 0L, method, txRef)
+                },
+                enabled = txRef.trim().length >= 4 && (amount.toLongOrNull() ?: 0L) > 0L
+            ) {
+                Text("Submit Payment")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun PostAnnouncementDialog(
+    onDismiss: () -> Unit,
+    onPost: (String, String, AnnouncementCategory, TrackFilter, AnnouncementPriority) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    var track by remember { mutableStateOf(TrackFilter.ALL) }
+    var category by remember { mutableStateOf(AnnouncementCategory.GENERAL) }
+    var priority by remember { mutableStateOf(AnnouncementPriority.NORMAL) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Post Announcement") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TrackFilterBar(selected = track, onSelected = { track = it })
+                OutlinedTextField(title, { title = it }, label = { Text("Headline *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(body, { body = it }, label = { Text("Message Details *") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnnouncementPriority.entries.forEach { p ->
+                        if (priority == p) {
+                            Button(onClick = { priority = p }, modifier = Modifier.weight(1f)) { Text(p.label) }
+                        } else {
+                            OutlinedButton(onClick = { priority = p }, modifier = Modifier.weight(1f)) { Text(p.label) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(AnnouncementCategory.GENERAL, AnnouncementCategory.EXAM, AnnouncementCategory.HOLIDAY).forEach { c ->
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { category = c },
+                            color = if (category == c) RoyalNavyContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(c.label, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onPost(title, body, category, track, priority) },
+                enabled = title.trim().length >= 2 && body.trim().length >= 2
+            ) { Text("Post Notice") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
