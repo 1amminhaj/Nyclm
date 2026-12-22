@@ -1,26 +1,33 @@
 package com.example.data
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.core.content.FileProvider
 import com.example.R
 import com.example.model.AttendanceRecord
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
+import com.example.model.MaterialAttachment
 import com.example.model.StudentDocument
 import com.example.model.StudyMaterial
 import com.example.model.Submission
 import com.example.model.UserProfile
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -31,6 +38,25 @@ data class CopiedLocalFile(
     val fileName: String,
     val mimeType: String,
     val sizeBytes: Long,
+    val localPath: String
+)
+
+data class PreparedUploadFile(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+    val sizeBytes: Long = bytes.size.toLong()
+) {
+    val isImage: Boolean get() = mimeType.startsWith("image/", ignoreCase = true)
+    val isPdf: Boolean get() = mimeType.equals("application/pdf", ignoreCase = true) ||
+        fileName.endsWith(".pdf", ignoreCase = true)
+}
+
+data class EncodedImageResult(
+    val fileName: String,
+    val mimeType: String,
+    val base64: String,
+    val byteSize: Long,
     val localPath: String
 )
 
@@ -81,6 +107,169 @@ object FileExportHelper {
         val kb = bytes / 1024.0
         return if (kb < 1024.0) String.format(Locale.US, "%.1f KB", kb)
         else String.format(Locale.US, "%.2f MB", kb / 1024.0)
+    }
+
+    private fun readDisplayName(context: Context, uri: Uri, fallback: String): String {
+        var name = fallback
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    name = cursor.getString(nameIndex)
+                }
+            }
+        }
+        return name
+    }
+
+    private fun decodeSampledBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        val largest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (largest / (sampleSize * 2) >= maxDim) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val raw = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        val maxSide = maxOf(raw.width, raw.height)
+        if (maxSide <= maxDim) return raw
+        val scale = maxDim.toFloat() / maxSide.toFloat()
+        val matrix = Matrix().apply { postScale(scale, scale) }
+        val scaled = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
+    }
+
+    fun compressImageToJpegBytes(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int,
+        initialQuality: Int,
+        maxBytes: Int
+    ): ByteArray {
+        var dim = maxDimension
+        var quality = initialQuality
+        repeat(6) {
+            val bmp = decodeSampledBitmap(context, uri, dim) ?: error("Unable to read image.")
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            bmp.recycle()
+            val bytes = baos.toByteArray()
+            if (bytes.size <= maxBytes) return bytes
+            if (quality > 45) quality -= 12 else dim = (dim * 0.78f).toInt().coerceAtLeast(160)
+        }
+        error("Image is too large even after compression. Please pick a smaller image.")
+    }
+
+    fun encodeImageUriForCloud(
+        context: Context,
+        uri: Uri,
+        subfolder: String,
+        maxDimension: Int,
+        initialQuality: Int,
+        maxBase64Chars: Int
+    ): Result<EncodedImageResult> {
+        return runCatching {
+            val rawName = readDisplayName(context, uri, "image_${System.currentTimeMillis()}.jpg")
+            val baseName = rawName.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9._-]"), "_").take(100)
+            val jpegName = "${baseName.ifBlank { "photo" }}.jpg"
+            val maxRawBytes = (maxBase64Chars * 3) / 4 - 64
+            val bytes = compressImageToJpegBytes(context, uri, maxDimension, initialQuality, maxRawBytes)
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            require(b64.length <= maxBase64Chars) { "Image is too large to upload. Try a smaller photo." }
+
+            val targetDir = File(context.filesDir, "vault/$subfolder").apply { mkdirs() }
+            val targetFile = File(targetDir, "${System.currentTimeMillis()}_$jpegName")
+            FileOutputStream(targetFile).use { it.write(bytes) }
+
+            EncodedImageResult(
+                fileName = jpegName,
+                mimeType = "image/jpeg",
+                base64 = b64,
+                byteSize = bytes.size.toLong(),
+                localPath = targetFile.absolutePath
+            )
+        }
+    }
+
+    fun prepareStudyAttachmentFromUri(context: Context, uri: Uri): Result<PreparedUploadFile> {
+        return runCatching {
+            val resolver = context.contentResolver
+            val rawMime = resolver.getType(uri) ?: "application/octet-stream"
+            val displayName = readDisplayName(context, uri, "attachment_${System.currentTimeMillis()}")
+            val isImage = rawMime.startsWith("image/", ignoreCase = true)
+            val isPdf = rawMime.equals("application/pdf", ignoreCase = true) ||
+                displayName.endsWith(".pdf", ignoreCase = true)
+
+            require(isImage || isPdf) { "Please attach a PDF or image file (JPG, PNG, WebP)." }
+
+            if (isImage) {
+                val bytes = compressImageToJpegBytes(
+                    context = context,
+                    uri = uri,
+                    maxDimension = 1280,
+                    initialQuality = 76,
+                    maxBytes = 420_000
+                )
+                val cleanBase = displayName.substringBeforeLast('.').ifBlank { "note_image" }.take(120)
+                PreparedUploadFile(
+                    fileName = "$cleanBase.jpg",
+                    mimeType = "image/jpeg",
+                    bytes = bytes
+                )
+            } else {
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read selected PDF file.")
+                require(bytes.isNotEmpty()) { "Selected PDF file is empty." }
+                require(bytes.size <= 2_400_000) {
+                    "PDF is ${formatFileSize(bytes.size.toLong())}. Direct uploads support PDFs up to 2.3 MB — compress it or use a Drive link."
+                }
+                val cleanName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf"
+                PreparedUploadFile(
+                    fileName = cleanName.take(160),
+                    mimeType = "application/pdf",
+                    bytes = bytes
+                )
+            }
+        }
+    }
+
+    fun decodeBase64ToBitmap(base64: String): Bitmap? {
+        if (base64.isBlank()) return null
+        return runCatching {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+    }
+
+    fun openAttachmentWithSystemViewer(context: Context, attachment: MaterialAttachment): Result<Unit> {
+        return runCatching {
+            val safeName = attachment.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(120)
+            val cacheDir = File(context.cacheDir, "attachments").apply { mkdirs() }
+            val file = File(cacheDir, "${attachment.groupId}_$safeName")
+            FileOutputStream(file).use { it.write(attachment.bytes) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, attachment.mimeType.ifBlank { if (attachment.isPdf) "application/pdf" else "image/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open ${attachment.fileName}"))
+        }
+    }
+
+    fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray): Result<Unit> {
+        return runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+            } ?: error("Unable to open destination file.")
+        }
     }
 
     fun writeStudyMaterialToUri(context: Context, uri: Uri, material: StudyMaterial): Result<Unit> {
@@ -174,15 +363,33 @@ object FileExportHelper {
             paint.typeface = Typeface.DEFAULT
             canvas.drawText("OFFICIAL DIGITAL IDENTITY CARD • ${profile.trackEnum.label.uppercase(Locale.US)}", 112f, 92f, paint)
 
-            // Student Photo Box
+            // Student Photo Box (prefers cloud-synced photoBase64, falls back to local file)
             val photoRect = RectF(34f, 136f, 166f, 294f)
             paint.color = AndroidColor.parseColor("#E6ECF8")
             canvas.drawRoundRect(photoRect, 12f, 12f, paint)
-            val studentBmp: Bitmap? = studentPhotoPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let {
-                runCatching { BitmapFactory.decodeFile(it) }.getOrNull()
-            }
+            val studentBmp: Bitmap? = decodeBase64ToBitmap(profile.photoBase64)
+                ?: studentPhotoPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let {
+                    runCatching { BitmapFactory.decodeFile(it) }.getOrNull()
+                }
             if (studentBmp != null) {
-                canvas.drawBitmap(studentBmp, null, Rect(38, 140, 162, 290), Paint(Paint.FILTER_BITMAP_FLAG))
+                val destRect = RectF(36f, 138f, 164f, 292f)
+                val clipPath = Path().apply { addRoundRect(destRect, 10f, 10f, Path.Direction.CW) }
+                // Center-crop source rect so the portrait is never stretched
+                val srcRatio = studentBmp.width.toFloat() / studentBmp.height.toFloat().coerceAtLeast(1f)
+                val dstRatio = destRect.width() / destRect.height()
+                val srcRect = if (srcRatio > dstRatio) {
+                    val newW = (studentBmp.height * dstRatio).toInt().coerceAtLeast(1)
+                    val offsetX = (studentBmp.width - newW) / 2
+                    Rect(offsetX, 0, offsetX + newW, studentBmp.height)
+                } else {
+                    val newH = (studentBmp.width / dstRatio).toInt().coerceAtLeast(1)
+                    val offsetY = (studentBmp.height - newH) / 2
+                    Rect(0, offsetY, studentBmp.width, offsetY + newH)
+                }
+                canvas.save()
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(studentBmp, srcRect, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.restore()
             } else {
                 paint.color = primaryColor
                 paint.textSize = 36f

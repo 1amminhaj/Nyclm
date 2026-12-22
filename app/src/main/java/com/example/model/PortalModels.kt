@@ -9,6 +9,8 @@ import java.security.SecureRandom
 import java.util.Calendar
 
 const val BOOTSTRAPPED_ADMIN_EMAIL = "sk.minhajul.8@gmail.com"
+const val CENTER_UPI_ID = "minhajhdfc@ybl"
+const val CENTER_UPI_NAME = "NYCLM Portal"
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -206,6 +208,7 @@ data class UserProfile(
     val phone: String = "",
     val guardianName: String = "",
     val photoLocalUri: String = "",
+    val photoBase64: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -247,11 +250,41 @@ data class StudyMaterial(
     val contentBody: String = "",
     val fileName: String = "",
     val externalUrl: String = "",
+    val attachmentCount: Long = 0L,
+    val attachmentSummary: String = "",
     val authorUid: String = "",
     val authorName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class MaterialAttachmentChunk(
+    @DocumentId val id: String = "",
+    val materialId: String = "",
+    val groupId: String = "",
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val chunkIndex: Long = 0L,
+    val chunkCount: Long = 1L,
+    val dataBase64: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class MaterialAttachment(
+    val groupId: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val bytes: ByteArray
+) {
+    val isImage: Boolean get() = mimeType.startsWith("image/", ignoreCase = true)
+    val isPdf: Boolean get() = mimeType.equals("application/pdf", ignoreCase = true) ||
+        fileName.endsWith(".pdf", ignoreCase = true)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -350,6 +383,9 @@ data class FeePayment(
     val paymentMethod: String = PaymentMethod.NONE.name,
     val transactionRef: String = "",
     val receiptNo: String = "",
+    val screenshotFileName: String = "",
+    val screenshotMimeType: String = "",
+    val screenshotBase64: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

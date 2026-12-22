@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreditCard
@@ -41,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.CopiedLocalFile
+import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
@@ -81,6 +85,7 @@ import com.example.model.StudentDocument
 import com.example.model.UserProfile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.NyclmLogoEmblem
+import com.example.ui.components.ProfilePhotoSurface
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.CrestGold
 import com.example.ui.theme.CrestGoldContainer
@@ -97,6 +102,9 @@ import com.example.ui.theme.SaffronAmberDark
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorContainer
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DocumentsAndCardsScreen(
@@ -104,17 +112,44 @@ fun DocumentsAndCardsScreen(
     documents: List<StudentDocument>,
     certificates: List<CertificateRecord>,
     onUploadDocument: (DocType, String, CopiedLocalFile, String) -> Unit,
+    onUpdatePhoto: (EncodedImageResult) -> Unit,
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
     var uploadTarget by remember { mutableStateOf<DocType?>(null) }
     var pendingCertPdf by remember { mutableStateOf<CertificateRecord?>(null) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
 
     val studentPhotoPath = remember(documents, profile.photoLocalUri) {
-        documents.firstOrNull { it.docTypeEnum == DocType.PHOTO }?.localFilePath?.takeIf { it.isNotBlank() }
-            ?: profile.photoLocalUri.takeIf { it.isNotBlank() }
+        profile.photoLocalUri.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: documents.firstOrNull { it.docTypeEnum == DocType.PHOTO }?.localFilePath?.takeIf { it.isNotBlank() }
+    }
+
+    val idCardPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                isProcessingPhoto = true
+                val res = withContext(Dispatchers.IO) {
+                    FileExportHelper.encodeImageUriForCloud(
+                        context = context,
+                        uri = uri,
+                        subfolder = "profile_photos",
+                        maxDimension = 300,
+                        initialQuality = 74,
+                        maxBase64Chars = 120_000
+                    )
+                }
+                isProcessingPhoto = false
+                res
+                    .onSuccess { onUpdatePhoto(it) }
+                    .onFailure { onMessage(it.localizedMessage ?: "Failed to update ID card photo.") }
+            }
+        }
     }
 
     val saveIdCardLauncher = rememberLauncherForActivityResult(
@@ -225,6 +260,36 @@ fun DocumentsAndCardsScreen(
                         )
                     }
                     item {
+                        val hasPhoto = profile.photoBase64.isNotBlank() || !studentPhotoPath.isNullOrBlank()
+                        OutlinedButton(
+                            onClick = {
+                                idCardPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !isProcessingPhoto,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("id_card_change_photo_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (isProcessingPhoto) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                when {
+                                    isProcessingPhoto -> "Uploading Photo..."
+                                    hasPhoto -> "Change Photo for ID Card"
+                                    else -> "Add Photo for ID Card"
+                                }
+                            )
+                        }
+                    }
+                    item {
                         Button(
                             onClick = {
                                 saveIdCardLauncher.launch("NYCLM_ID_${profile.uniqueId}.pdf")
@@ -247,7 +312,7 @@ fun DocumentsAndCardsScreen(
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Text(
-                                text = "Tip: Upload your Passport Photo under the Documents tab to display your portrait automatically on your PDF ID card.",
+                                text = "Tip: Your profile photo automatically appears here and inside the downloaded PDF ID card across devices.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(14.dp)
@@ -307,8 +372,11 @@ fun DocumentsAndCardsScreen(
         UploadDocumentDialog(
             docType = docType,
             onDismiss = { uploadTarget = null },
-            onSubmit = { idNumber, copied, notes ->
+            onSubmit = { idNumber, copied, notes, encodedPhoto ->
                 onUploadDocument(docType, idNumber, copied, notes)
+                if (docType == DocType.PHOTO && encodedPhoto != null) {
+                    onUpdatePhoto(encodedPhoto)
+                }
                 uploadTarget = null
             },
             onMessage = onMessage
@@ -506,33 +574,14 @@ private fun DigitalIdCardPreview(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 88.dp, height = 108.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(RoyalNavyContainer)
-                        .border(2.dp, accent, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val photoFile = photoPath?.takeIf { it.isNotBlank() }?.let { File(it) }
-                    if (photoFile != null && photoFile.exists()) {
-                        AsyncImage(
-                            model = photoFile,
-                            contentDescription = "Student photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        val initials = profile.displayName.split(" ").filter { it.isNotBlank() }
-                            .take(2).joinToString("") { it.first().uppercase() }.ifBlank { "NY" }
-                        Text(
-                            initials,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = RoyalNavyDark,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                ProfilePhotoSurface(
+                    displayName = profile.displayName,
+                    photoBase64 = profile.photoBase64,
+                    photoLocalPath = photoPath,
+                    shape = RoundedCornerShape(12.dp),
+                    borderColor = accent,
+                    modifier = Modifier.size(width = 88.dp, height = 108.dp)
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -674,21 +723,47 @@ private fun CertificatePreviewCard(
 private fun UploadDocumentDialog(
     docType: DocType,
     onDismiss: () -> Unit,
-    onSubmit: (String, CopiedLocalFile, String) -> Unit,
+    onSubmit: (String, CopiedLocalFile, String, EncodedImageResult?) -> Unit,
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var rawIdNumber by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var copiedFile by remember { mutableStateOf<CopiedLocalFile?>(null) }
+    var encodedPhoto by remember { mutableStateOf<EncodedImageResult?>(null) }
+    var isEncoding by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            FileExportHelper.copyUriToInternalVault(context, uri, docType.name.lowercase())
-                .onSuccess { copiedFile = it }
-                .onFailure { onMessage(it.localizedMessage ?: "Failed to read image.") }
+            scope.launch {
+                isEncoding = true
+                val copiedRes = withContext(Dispatchers.IO) {
+                    FileExportHelper.copyUriToInternalVault(context, uri, docType.name.lowercase())
+                }
+                copiedRes
+                    .onSuccess { copiedFile = it }
+                    .onFailure { onMessage(it.localizedMessage ?: "Failed to read image.") }
+
+                if (docType == DocType.PHOTO) {
+                    val encodedRes = withContext(Dispatchers.IO) {
+                        FileExportHelper.encodeImageUriForCloud(
+                            context = context,
+                            uri = uri,
+                            subfolder = "profile_photos",
+                            maxDimension = 300,
+                            initialQuality = 74,
+                            maxBase64Chars = 120_000
+                        )
+                    }
+                    encodedRes
+                        .onSuccess { encodedPhoto = it }
+                        .onFailure { onMessage(it.localizedMessage ?: "Could not optimize photo for ID card.") }
+                }
+                isEncoding = false
+            }
         }
     }
 
@@ -775,10 +850,10 @@ private fun UploadDocumentDialog(
         },
         confirmButton = {
             Button(
-                onClick = { copiedFile?.let { onSubmit(rawIdNumber, it, notes) } },
-                enabled = copiedFile != null
+                onClick = { copiedFile?.let { onSubmit(rawIdNumber, it, notes, encodedPhoto) } },
+                enabled = copiedFile != null && !isEncoding
             ) {
-                Text("Submit for Verification")
+                Text(if (isEncoding) "Preparing..." else "Submit for Verification")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

@@ -470,3 +470,147 @@ test("Attendance, fees, and certificates enforce ownership and admin verificatio
   await assertSucceeds(alice.collection("certificates").where("studentUid", "==", ALICE_UID).get());
   await assertFails(bob.collection("certificates").doc("cert_alice_1").get());
 });
+
+test("Profile photo, material file chunks, and payment screenshot rules", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const now = pastDate();
+
+  // Create Alice's profile with valid photoBase64
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uniqueId: "NYC-2026-1001",
+      displayName: "Alice Mondal",
+      email: "alice@example.com",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "ADCA Diploma",
+      batch: "Morning 8 AM",
+      photoBase64: "dGVzdF9waG90bw==",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Oversized photoBase64 rejected (> 140000 chars)
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      photoBase64: "A".repeat(140001),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Valid photoBase64 update succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      photoBase64: "bmV3X3Bob3Rv",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Admin publishes study material with attachmentCount metadata
+  await assertSucceeds(
+    adminDb().collection("materials").doc("mat_pdf_1").set({
+      title: "Excel PDF Handbook",
+      subject: "Spreadsheet",
+      track: "COMPUTER",
+      courseOrClass: "DCA",
+      description: "Attached handbook PDF",
+      contentBody: "See attached PDF file.",
+      fileName: "handbook.pdf",
+      attachmentCount: 1,
+      attachmentSummary: "handbook.pdf",
+      authorUid: ADMIN_UID,
+      authorName: "Director",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student cannot upload file chunks to study material
+  await assertFails(
+    alice.collection("materials").doc("mat_pdf_1").collection("files").doc("att_0_c0").set({
+      materialId: "mat_pdf_1",
+      groupId: "att_0",
+      fileName: "fake.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 1200,
+      chunkIndex: 0,
+      chunkCount: 1,
+      dataBase64: "JVBERi0xLjQ=",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin uploads valid PDF chunk
+  await assertSucceeds(
+    adminDb().collection("materials").doc("mat_pdf_1").collection("files").doc("att_0_c0").set({
+      materialId: "mat_pdf_1",
+      groupId: "att_0",
+      fileName: "handbook.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 1200,
+      chunkIndex: 0,
+      chunkCount: 1,
+      dataBase64: "JVBERi0xLjQ=",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Signed-in student can read/list study material file chunks
+  await assertSucceeds(alice.collection("materials").doc("mat_pdf_1").collection("files").get());
+
+  // Updating an existing chunk is denied (immutable)
+  await assertFails(
+    adminDb().collection("materials").doc("mat_pdf_1").collection("files").doc("att_0_c0").update({
+      dataBase64: "Y2hhbmdlZA==",
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Admin creates DUE fee for Alice
+  await assertSucceeds(
+    adminDb().collection("fees").doc("fee_due_1").set({
+      studentUid: ALICE_UID,
+      studentUniqueId: "NYC-2026-1001",
+      studentName: "Alice Mondal",
+      track: "COMPUTER",
+      title: "Tuition Fee",
+      monthLabel: "Jan 2027",
+      amountInr: 800,
+      status: "DUE",
+      paymentMethod: "NONE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student submits oversized screenshotBase64 -> denied
+  await assertFails(
+    alice.collection("fees").doc("fee_due_1").update({
+      status: "PENDING_VERIFICATION",
+      paymentMethod: "UPI",
+      transactionRef: "UTR123456",
+      screenshotFileName: "receipt.jpg",
+      screenshotMimeType: "image/jpeg",
+      screenshotBase64: "B".repeat(450001),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Student submits valid payment screenshot -> succeeds
+  await assertSucceeds(
+    alice.collection("fees").doc("fee_due_1").update({
+      status: "PENDING_VERIFICATION",
+      paymentMethod: "UPI",
+      transactionRef: "SCREENSHOT-ATTACHED",
+      screenshotFileName: "receipt.jpg",
+      screenshotMimeType: "image/jpeg",
+      screenshotBase64: "cGF5bWVudF9zY3JlZW5zaG90",
+      updatedAt: pastDate(100),
+    })
+  );
+});
+

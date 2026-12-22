@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Base64
 import com.example.R
 import com.example.model.Announcement
 import com.example.model.AnnouncementCategory
@@ -15,6 +16,8 @@ import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
+import com.example.model.MaterialAttachment
+import com.example.model.MaterialAttachmentChunk
 import com.example.model.PaymentMethod
 import com.example.model.StudentDocument
 import com.example.model.StudyMaterial
@@ -201,6 +204,28 @@ class PortalRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updateMyProfilePhoto(encoded: EncodedImageResult): Result<Unit> {
+        var docPath = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "photoLocalUri" to encoded.localPath.take(500),
+                    "photoBase64" to encoded.base64,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateUserRoleAndTrack(
         targetUid: String,
         newRole: UserRole,
@@ -375,7 +400,8 @@ class PortalRepository(private val db: FirebaseFirestore) {
         description: String,
         contentBody: String,
         fileName: String,
-        externalUrl: String
+        externalUrl: String,
+        attachments: List<PreparedUploadFile> = emptyList()
     ): Result<Unit> {
         var docPath = "materials"
         return try {
@@ -384,28 +410,107 @@ class PortalRepository(private val db: FirebaseFirestore) {
             docPath = ref.path
             val safeTitle = title.trim().take(140)
             require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
-            require(contentBody.trim().length >= 2) { "Please add study notes content." }
-            val safeFile = fileName.trim().ifBlank { "${safeTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_")}.txt" }.take(140)
+            val safeBody = contentBody.trim().ifBlank {
+                if (attachments.isNotEmpty()) "Attached files: ${attachments.joinToString(", ") { it.fileName }}"
+                else ""
+            }.take(20000)
+            require(safeBody.length >= 2) { "Please add study notes content or attach a PDF/image." }
+
+            val firstAttachmentName = attachments.firstOrNull()?.fileName.orEmpty()
+            val safeFile = fileName.trim()
+                .ifBlank { firstAttachmentName }
+                .ifBlank { "${safeTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_")}.txt" }
+                .take(140)
+
+            val pdfCount = attachments.count { it.isPdf }
+            val imgCount = attachments.count { it.isImage }
+            val summary = buildList {
+                if (pdfCount > 0) add(if (pdfCount == 1) "1 PDF" else "$pdfCount PDFs")
+                if (imgCount > 0) add(if (imgCount == 1) "1 image" else "$imgCount images")
+            }.joinToString(" • ").take(240)
+
             val payload = mapOf(
                 "title" to safeTitle,
                 "subject" to subject.trim().ifBlank { "General" }.take(80),
                 "track" to track.name,
                 "courseOrClass" to courseOrClass.trim().ifBlank { "All Batches" }.take(80),
                 "description" to description.trim().ifBlank { safeTitle }.take(600),
-                "contentBody" to contentBody.trim().take(20000),
+                "contentBody" to safeBody,
                 "fileName" to safeFile,
                 "externalUrl" to externalUrl.trim().take(500).ifBlank { null },
+                "attachmentCount" to attachments.size.toLong().coerceIn(0L, 10L),
+                "attachmentSummary" to summary.ifBlank { null },
                 "authorUid" to uid,
                 "authorName" to author.displayName.take(100),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             ref.set(payload).await()
+
+            // Upload direct PDF/image attachments as raw-byte chunks (max 500 KB raw per doc ≈ 667 KB base64)
+            val rawChunkSize = 500_000
+            attachments.take(10).forEachIndexed { fileIdx, file ->
+                val groupId = "att_${fileIdx}_${System.currentTimeMillis()}"
+                val totalChunks = ((file.bytes.size + rawChunkSize - 1) / rawChunkSize).coerceIn(1, 6)
+                for (chunkIdx in 0 until totalChunks) {
+                    val start = chunkIdx * rawChunkSize
+                    val end = minOf(start + rawChunkSize, file.bytes.size)
+                    val slice = file.bytes.copyOfRange(start, end)
+                    val chunkB64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                    val chunkDocId = "${groupId}_c$chunkIdx"
+                    val chunkRef = ref.collection("files").document(chunkDocId)
+                    docPath = chunkRef.path
+                    chunkRef.set(
+                        mapOf(
+                            "materialId" to ref.id,
+                            "groupId" to groupId,
+                            "fileName" to file.fileName.take(180),
+                            "mimeType" to file.mimeType.take(100),
+                            "sizeBytes" to file.sizeBytes.coerceIn(1L, 3_145_728L),
+                            "chunkIndex" to chunkIdx.toLong(),
+                            "chunkCount" to totalChunks.toLong(),
+                            "dataBase64" to chunkB64,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadMaterialAttachments(materialId: String): Result<List<MaterialAttachment>> {
+        val path = "materials/$materialId/files"
+        return try {
+            requireUserId()
+            val snap = db.collection("materials").document(materialId).collection("files").get().await()
+            val chunks = snap.toObjects(MaterialAttachmentChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val grouped = chunks.groupBy { it.groupId }.values.mapNotNull { groupChunks ->
+                val ordered = groupChunks.sortedBy { it.chunkIndex }
+                val first = ordered.firstOrNull() ?: return@mapNotNull null
+                val out = java.io.ByteArrayOutputStream()
+                ordered.forEach { chunk ->
+                    out.write(Base64.decode(chunk.dataBase64, Base64.DEFAULT))
+                }
+                MaterialAttachment(
+                    groupId = first.groupId,
+                    fileName = first.fileName,
+                    mimeType = first.mimeType,
+                    sizeBytes = if (first.sizeBytes > 0L) first.sizeBytes else out.size().toLong(),
+                    bytes = out.toByteArray()
+                )
+            }
+            Result.success(grouped)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -710,24 +815,33 @@ class PortalRepository(private val db: FirebaseFirestore) {
         monthLabel: String,
         amountInr: Long,
         method: PaymentMethod,
-        transactionRef: String
+        transactionRef: String,
+        screenshot: EncodedImageResult? = null
     ): Result<Unit> {
         var docPath = "fees"
         return try {
             val uid = requireUserId()
-            val safeRef = transactionRef.trim().take(120)
-            require(safeRef.length >= 4) { "Enter a valid transaction / UTR reference ID." }
+            val cleanedRef = transactionRef.trim().take(120)
+            val safeRef = when {
+                cleanedRef.length >= 4 -> cleanedRef
+                screenshot != null -> "SCREENSHOT-ATTACHED"
+                else -> error("Enter a valid transaction / UTR reference ID or attach a payment screenshot.")
+            }
             if (existingDue != null) {
                 val ref = db.collection("fees").document(existingDue.id)
                 docPath = ref.path
-                ref.update(
-                    mapOf(
-                        "status" to FeeStatus.PENDING_VERIFICATION.name,
-                        "paymentMethod" to method.name,
-                        "transactionRef" to safeRef,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updateMap = mutableMapOf<String, Any>(
+                    "status" to FeeStatus.PENDING_VERIFICATION.name,
+                    "paymentMethod" to method.name,
+                    "transactionRef" to safeRef,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (screenshot != null) {
+                    updateMap["screenshotFileName"] = screenshot.fileName.take(180)
+                    updateMap["screenshotMimeType"] = screenshot.mimeType.take(100)
+                    updateMap["screenshotBase64"] = screenshot.base64
+                }
+                ref.update(updateMap).await()
             } else {
                 val ref = db.collection("fees").document()
                 docPath = ref.path
@@ -742,9 +856,12 @@ class PortalRepository(private val db: FirebaseFirestore) {
                     "status" to FeeStatus.PENDING_VERIFICATION.name,
                     "paymentMethod" to method.name,
                     "transactionRef" to safeRef,
+                    "screenshotFileName" to screenshot?.fileName?.take(180),
+                    "screenshotMimeType" to screenshot?.mimeType?.take(100),
+                    "screenshotBase64" to screenshot?.base64,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
+                ).filterValues { it != null }
                 ref.set(payload).await()
             }
             Result.success(Unit)

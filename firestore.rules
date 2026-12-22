@@ -81,6 +81,7 @@ service cloud.firestore {
         && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 24))
         && (!('guardianName' in data) || data.guardianName == null || (data.guardianName is string && data.guardianName.size() <= 100))
         && (!('photoLocalUri' in data) || data.photoLocalUri == null || (data.photoLocalUri is string && data.photoLocalUri.size() <= 500))
+        && (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 140000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -118,8 +119,23 @@ service cloud.firestore {
         && data.contentBody is string && data.contentBody.size() >= 2 && data.contentBody.size() <= 20000
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140
         && (!('externalUrl' in data) || data.externalUrl == null || (data.externalUrl is string && data.externalUrl.size() <= 500))
+        && (!('attachmentCount' in data) || data.attachmentCount == null || (data.attachmentCount is int && data.attachmentCount >= 0 && data.attachmentCount <= 10))
+        && (!('attachmentSummary' in data) || data.attachmentSummary == null || (data.attachmentSummary is string && data.attachmentSummary.size() <= 240))
         && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMaterialFileChunk(data) {
+      return data.materialId is string && isValidId(data.materialId)
+        && data.groupId is string && isValidId(data.groupId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 100
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 3145728
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 5
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 6
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 750000
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -199,6 +215,9 @@ service cloud.firestore {
         && data.paymentMethod in ['UPI', 'CARD', 'NETBANKING', 'CASH', 'NONE']
         && (!('transactionRef' in data) || data.transactionRef == null || (data.transactionRef is string && data.transactionRef.size() <= 120))
         && (!('receiptNo' in data) || data.receiptNo == null || (data.receiptNo is string && data.receiptNo.size() <= 60))
+        && (!('screenshotFileName' in data) || data.screenshotFileName == null || (data.screenshotFileName is string && data.screenshotFileName.size() <= 180))
+        && (!('screenshotMimeType' in data) || data.screenshotMimeType == null || (data.screenshotMimeType is string && data.screenshotMimeType.size() <= 100))
+        && (!('screenshotBase64' in data) || data.screenshotBase64 == null || (data.screenshotBase64 is string && data.screenshotBase64.size() <= 450000))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -231,7 +250,7 @@ service cloud.firestore {
         && isValidUserProfile(incoming())
         && incoming().userId == request.auth.uid
         && incoming().keys().hasAll(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'createdAt', 'updatedAt'])
         && (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isVerifiedAdminEmail()));
 
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
@@ -242,7 +261,7 @@ service cloud.firestore {
           && incoming().email == existing().email
           && incoming().role == existing().role
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'updatedAt']))
         ||
         // Admin can manage roles, track, course/batch
         (isAdmin()
@@ -321,15 +340,31 @@ service cloud.firestore {
         && isValidStudyMaterial(incoming())
         && incoming().authorUid == request.auth.uid
         && incoming().keys().hasAll(['title', 'subject', 'track', 'courseOrClass', 'description', 'contentBody', 'fileName', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['title', 'subject', 'track', 'courseOrClass', 'description', 'contentBody', 'fileName', 'externalUrl', 'authorUid', 'authorName', 'createdAt', 'updatedAt']);
+        && incoming().keys().hasOnly(['title', 'subject', 'track', 'courseOrClass', 'description', 'contentBody', 'fileName', 'externalUrl', 'attachmentCount', 'attachmentSummary', 'authorUid', 'authorName', 'createdAt', 'updatedAt']);
 
       allow update: if isSignedIn() && isValidId(materialId) && isValidStudyMaterial(incoming())
         && isStaff()
         && incoming().authorUid == existing().authorUid
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'track', 'courseOrClass', 'description', 'contentBody', 'fileName', 'externalUrl', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'track', 'courseOrClass', 'description', 'contentBody', 'fileName', 'externalUrl', 'attachmentCount', 'attachmentSummary', 'updatedAt']);
 
       allow delete: if isValidId(materialId) && isStaff();
+
+      // 3b. Direct PDF / Image Attachment Chunks (readable by all signed-in members, writable by staff)
+      match /files/{fileId} {
+        allow get: if isSignedIn() && isValidId(materialId) && isValidId(fileId);
+        allow list: if isSignedIn() && isValidId(materialId);
+
+        allow create: if isValidId(materialId) && isValidId(fileId)
+          && isStaff()
+          && isValidMaterialFileChunk(incoming())
+          && incoming().materialId == materialId
+          && incoming().keys().hasAll(['materialId', 'groupId', 'fileName', 'mimeType', 'sizeBytes', 'chunkIndex', 'chunkCount', 'dataBase64', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['materialId', 'groupId', 'fileName', 'mimeType', 'sizeBytes', 'chunkIndex', 'chunkCount', 'dataBase64', 'createdAt', 'updatedAt']);
+
+        allow update: if false;
+        allow delete: if isValidId(materialId) && isValidId(fileId) && isStaff();
+      }
     }
 
     // 4. Assignments (institute curriculum, non-PII, readable by all signed-in members)
@@ -448,17 +483,17 @@ service cloud.firestore {
           && !('receiptNo' in incoming()))
       )
       && incoming().keys().hasAll(['studentUid', 'studentUniqueId', 'studentName', 'track', 'title', 'monthLabel', 'amountInr', 'status', 'paymentMethod', 'createdAt', 'updatedAt'])
-      && incoming().keys().hasOnly(['studentUid', 'studentUniqueId', 'studentName', 'track', 'title', 'monthLabel', 'amountInr', 'status', 'paymentMethod', 'transactionRef', 'receiptNo', 'createdAt', 'updatedAt']);
+      && incoming().keys().hasOnly(['studentUid', 'studentUniqueId', 'studentName', 'track', 'title', 'monthLabel', 'amountInr', 'status', 'paymentMethod', 'transactionRef', 'receiptNo', 'screenshotFileName', 'screenshotMimeType', 'screenshotBase64', 'createdAt', 'updatedAt']);
 
       allow update: if isSignedIn() && isValidId(feeId) && isValidFeePayment(incoming()) && (
-        // Student submits payment reference for a DUE fee item
+        // Student submits payment reference and optional screenshot for a DUE fee item
         (existing().studentUid == request.auth.uid
           && existing().status == 'DUE'
           && incoming().studentUid == existing().studentUid
           && incoming().amountInr == existing().amountInr
           && incoming().status == 'PENDING_VERIFICATION'
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'transactionRef', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'transactionRef', 'screenshotFileName', 'screenshotMimeType', 'screenshotBase64', 'updatedAt']))
         ||
         // Admin verifies payment and assigns official receipt number
         (isAdmin()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -73,8 +75,10 @@ import com.example.model.StudentDocument
 import com.example.model.Submission
 import com.example.model.UserProfile
 import com.example.model.UserRole
+import com.example.ui.components.Base64ImageView
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MetricCard
+import com.example.ui.components.ProfilePhotoSurface
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
 import com.example.ui.theme.CrestGold
@@ -121,6 +125,7 @@ fun AdminScreen(
     var docsUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var certUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var feeUserTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var previewScreenshotFee by remember { mutableStateOf<FeePayment?>(null) }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -330,6 +335,36 @@ fun AdminScreen(
                                         fontFamily = MonoFontFamily,
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    if (fee.screenshotBase64.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { previewScreenshotFee = fee }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Base64ImageView(
+                                                    base64 = fee.screenshotBase64,
+                                                    contentDescription = "Payment screenshot from ${fee.studentName}",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 180.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+                                                Text(
+                                                    "Tap screenshot to enlarge (${fee.screenshotFileName.ifBlank { "payment_proof.jpg" }})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = RoyalNavy
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (isAdmin) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(
@@ -555,6 +590,37 @@ fun AdminScreen(
             dismissButton = { TextButton(onClick = { feeUserTarget = null }) { Text("Cancel") } }
         )
     }
+
+    previewScreenshotFee?.let { fee ->
+        AlertDialog(
+            onDismissRequest = { previewScreenshotFee = null },
+            title = { Text("Payment Proof: ${fee.studentName}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "₹${fee.amountInr} • ${fee.monthLabel} • Ref: ${fee.transactionRef}",
+                        fontFamily = MonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Base64ImageView(
+                        base64 = fee.screenshotBase64,
+                        contentDescription = "Full payment screenshot",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewScreenshotFee = null }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -581,14 +647,26 @@ private fun AdminUserCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(user.displayName, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${user.uniqueId} • ${user.courseOrClass}",
-                        fontFamily = MonoFontFamily,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProfilePhotoSurface(
+                        displayName = user.displayName,
+                        photoBase64 = user.photoBase64,
+                        photoLocalPath = user.photoLocalUri,
+                        modifier = Modifier.size(42.dp)
                     )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(user.displayName, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${user.uniqueId} • ${user.courseOrClass}",
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
                 StatusPill(
                     text = user.roleEnum.label,

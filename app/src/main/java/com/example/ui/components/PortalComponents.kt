@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,10 +32,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -45,9 +49,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.FileExportHelper
 import com.example.model.CenterTrack
 import com.example.model.TrackFilter
+import java.io.File
 import com.example.ui.theme.CrestGold
 import com.example.ui.theme.CrestGoldContainer
 import com.example.ui.theme.MissionEmerald
@@ -458,4 +465,73 @@ fun VerifiedCheckMark() {
         tint = MissionEmerald,
         modifier = Modifier.size(16.dp)
     )
+}
+
+@Composable
+fun Base64ImageView(
+    base64: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val imageBitmap = remember(base64) {
+        FileExportHelper.decodeBase64ToBitmap(base64)?.asImageBitmap()
+    }
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+fun ProfilePhotoSurface(
+    displayName: String,
+    photoBase64: String,
+    photoLocalPath: String?,
+    modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+    borderColor: Color = CrestGold.copy(alpha = 0.8f)
+) {
+    val bitmap = remember(photoBase64) {
+        FileExportHelper.decodeBase64ToBitmap(photoBase64)?.asImageBitmap()
+    }
+    val localFile = remember(photoLocalPath) {
+        photoLocalPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = RoyalNavyContainer,
+        border = BorderStroke(2.dp, borderColor),
+        shadowElevation = 2.dp
+    ) {
+        when {
+            bitmap != null -> Image(
+                bitmap = bitmap,
+                contentDescription = "$displayName profile photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            localFile != null -> AsyncImage(
+                model = localFile,
+                contentDescription = "$displayName profile photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            else -> Box(contentAlignment = Alignment.Center) {
+                val initials = displayName.split(" ").filter { it.isNotBlank() }
+                    .take(2).joinToString("") { it.first().uppercase() }.ifBlank { "NY" }
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = RoyalNavyDark,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
 }

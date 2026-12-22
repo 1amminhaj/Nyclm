@@ -3,7 +3,9 @@ package com.example.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CopiedLocalFile
+import com.example.data.EncodedImageResult
 import com.example.data.PortalRepository
+import com.example.data.PreparedUploadFile
 import com.example.data.friendlyFirestoreMessage
 import com.example.model.Announcement
 import com.example.model.AnnouncementCategory
@@ -16,6 +18,7 @@ import com.example.model.CertificateRecord
 import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
+import com.example.model.MaterialAttachment
 import com.example.model.PaymentMethod
 import com.example.model.StudentDocument
 import com.example.model.StudyMaterial
@@ -189,6 +192,12 @@ class PortalViewModel(
         }
     }
 
+    fun updateMyProfilePhoto(encoded: EncodedImageResult) {
+        runMutation("Profile photo updated & attached to your ID Card!") {
+            repository.updateMyProfilePhoto(encoded)
+        }
+    }
+
     fun updateUserRoleAndTrack(
         targetUid: String,
         role: UserRole,
@@ -232,13 +241,21 @@ class PortalViewModel(
         description: String,
         contentBody: String,
         fileName: String,
-        externalUrl: String
+        externalUrl: String,
+        attachments: List<PreparedUploadFile> = emptyList()
     ) {
-        runMutation("Study note published!") {
+        runMutation(
+            if (attachments.isEmpty()) "Study note published!"
+            else "Study note & ${attachments.size} file(s) published!"
+        ) {
             repository.publishMaterial(
-                author, title, subject, track, courseOrClass, description, contentBody, fileName, externalUrl
+                author, title, subject, track, courseOrClass, description, contentBody, fileName, externalUrl, attachments
             )
         }
+    }
+
+    suspend fun loadMaterialAttachments(materialId: String): Result<List<MaterialAttachment>> {
+        return repository.loadMaterialAttachments(materialId)
     }
 
     fun createAssignment(
@@ -313,10 +330,13 @@ class PortalViewModel(
         monthLabel: String,
         amountInr: Long,
         method: PaymentMethod,
-        transactionRef: String
+        transactionRef: String,
+        screenshot: EncodedImageResult? = null
     ) {
-        runMutation("Payment reference submitted for verification.") {
-            repository.submitStudentFeePayment(student, existingDue, title, monthLabel, amountInr, method, transactionRef)
+        runMutation("Payment submitted for admin verification!") {
+            repository.submitStudentFeePayment(
+                student, existingDue, title, monthLabel, amountInr, method, transactionRef, screenshot
+            )
         }
     }
 

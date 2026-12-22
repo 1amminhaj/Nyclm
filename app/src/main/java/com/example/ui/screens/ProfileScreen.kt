@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,10 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.WorkspacePremium
@@ -26,8 +35,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,32 +48,72 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.EncodedImageResult
+import com.example.data.FileExportHelper
 import com.example.model.CenterTrack
 import com.example.model.UserProfile
-import com.example.ui.components.NyclmLogoEmblem
+import com.example.ui.components.ProfilePhotoSurface
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
 import com.example.ui.components.UniqueIdBadge
 import com.example.ui.theme.CrestGoldContainer
 import com.example.ui.theme.RoyalNavy
 import com.example.ui.theme.StatusError
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ProfileScreen(
     profile: UserProfile,
     onUpdateProfile: (String, CenterTrack, String, String, String, String) -> Unit,
+    onUpdatePhoto: (EncodedImageResult) -> Unit,
     onCopiedId: () -> Unit,
     onOpenDocs: () -> Unit,
     onSignOut: () -> Unit,
+    onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showEditDialog by remember { mutableStateOf(false) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                isProcessingPhoto = true
+                val result = withContext(Dispatchers.IO) {
+                    FileExportHelper.encodeImageUriForCloud(
+                        context = context,
+                        uri = uri,
+                        subfolder = "profile_photos",
+                        maxDimension = 300,
+                        initialQuality = 74,
+                        maxBase64Chars = 120_000
+                    )
+                }
+                isProcessingPhoto = false
+                result
+                    .onSuccess { onUpdatePhoto(it) }
+                    .onFailure { onMessage(it.localizedMessage ?: "Failed to process profile photo.") }
+            }
+        }
+    }
+
+    val hasPhoto = profile.photoBase64.isNotBlank() || profile.photoLocalUri.isNotBlank()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -83,7 +134,67 @@ fun ProfileScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    NyclmLogoEmblem(size = 82.dp)
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        ProfilePhotoSurface(
+                            displayName = profile.displayName,
+                            photoBase64 = profile.photoBase64,
+                            photoLocalPath = profile.photoLocalUri,
+                            modifier = Modifier.size(96.dp),
+                            shape = CircleShape
+                        )
+                        IconButton(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !isProcessingPhoto,
+                            modifier = Modifier.testTag("profile_photo_camera_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(RoyalNavy)
+                                    .border(2.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isProcessingPhoto) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.AddAPhoto,
+                                        contentDescription = if (hasPhoto) "Change profile photo" else "Add profile photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isProcessingPhoto,
+                        modifier = Modifier.testTag("profile_change_photo_button")
+                    ) {
+                        Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                isProcessingPhoto -> "Uploading..."
+                                hasPhoto -> "Change Photo (ID Card)"
+                                else -> "Add Photo for ID Card"
+                            }
+                        )
+                    }
                     Text(
                         profile.displayName,
                         style = MaterialTheme.typography.headlineSmall,

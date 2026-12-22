@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,14 +28,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Grade
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -40,10 +48,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +63,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +83,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CopiedLocalFile
 import com.example.data.FileExportHelper
+import com.example.data.PreparedUploadFile
 import com.example.model.Assignment
+import com.example.model.MaterialAttachment
 import com.example.model.StudyMaterial
 import com.example.model.Submission
 import com.example.model.SubmissionStatus
@@ -110,8 +125,10 @@ fun StudyScreen(
         description: String,
         contentBody: String,
         fileName: String,
-        externalUrl: String
+        externalUrl: String,
+        attachments: List<PreparedUploadFile>
     ) -> Unit,
+    onLoadAttachments: suspend (String) -> Result<List<MaterialAttachment>>,
     onCreateAssignment: (
         title: String,
         subject: String,
@@ -143,6 +160,7 @@ fun StudyScreen(
 
     var readerMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingDownloadMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
+    var pendingSaveAttachment by remember { mutableStateOf<MaterialAttachment?>(null) }
     var submitTarget by remember { mutableStateOf<Assignment?>(null) }
     var gradeTarget by remember { mutableStateOf<Submission?>(null) }
     var showPublishNoteDialog by remember { mutableStateOf(false) }
@@ -158,6 +176,19 @@ fun StudyScreen(
             FileExportHelper.writeStudyMaterialToUri(context, uri, material)
                 .onSuccess { onMessage("Downloaded \"${material.fileName}\"") }
                 .onFailure { onMessage(it.localizedMessage ?: "Failed to save note.") }
+        }
+    }
+
+    // SAF Save exact PDF / Image attachment launcher
+    val saveAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val att = pendingSaveAttachment
+        pendingSaveAttachment = null
+        if (uri != null && att != null) {
+            FileExportHelper.writeBytesToUri(context, uri, att.bytes)
+                .onSuccess { onMessage("Saved \"${att.fileName}\"") }
+                .onFailure { onMessage(it.localizedMessage ?: "Failed to save file.") }
         }
     }
 
@@ -345,66 +376,28 @@ fun StudyScreen(
         }
     }
 
-    // Study Material Reader Dialog
+    // Study Material Reader Dialog (with inline image previews & PDF open/save)
     readerMaterial?.let { mat ->
-        AlertDialog(
-            onDismissRequest = { readerMaterial = null },
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TrackBadge(trackRaw = mat.track)
-                    Text(mat.title, style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "${mat.subject} • ${mat.courseOrClass}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        StudyMaterialReaderDialog(
+            material = mat,
+            onLoadAttachments = onLoadAttachments,
+            onOpenAttachment = { att ->
+                FileExportHelper.openAttachmentWithSystemViewer(context, att)
+                    .onFailure { onMessage(it.localizedMessage ?: "No viewer app found for this file.") }
             },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        mat.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = mat.contentBody,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                    if (mat.externalUrl.isNotBlank()) {
-                        Text(
-                            text = "Reference: ${mat.externalUrl}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RoyalNavy
-                        )
-                    }
-                }
+            onSaveAttachment = { att ->
+                pendingSaveAttachment = att
+                saveAttachmentLauncher.launch(att.fileName)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDownloadMaterial = mat
-                        readerMaterial = null
-                        saveNoteLauncher.launch(mat.fileName.ifBlank { "study_note.txt" })
-                    }
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Download")
-                }
+            onDownloadSummary = {
+                pendingDownloadMaterial = mat
+                readerMaterial = null
+                saveNoteLauncher.launch(
+                    if (mat.fileName.endsWith(".txt", ignoreCase = true)) mat.fileName
+                    else "${mat.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40)}_notes.txt"
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { readerMaterial = null }) { Text("Close") }
-            }
+            onDismiss = { readerMaterial = null }
         )
     }
 
@@ -438,10 +431,11 @@ fun StudyScreen(
         PublishMaterialDialog(
             defaultTrack = if (selectedTrackFilter == TrackFilter.ALL) TrackFilter.COMPUTER else selectedTrackFilter,
             onDismiss = { showPublishNoteDialog = false },
-            onPublish = { title, subject, track, course, desc, content, fileName, extUrl ->
-                onPublishMaterial(title, subject, track, course, desc, content, fileName, extUrl)
+            onPublish = { title, subject, track, course, desc, content, fileName, extUrl, attachments ->
+                onPublishMaterial(title, subject, track, course, desc, content, fileName, extUrl, attachments)
                 showPublishNoteDialog = false
-            }
+            },
+            onMessage = onMessage
         )
     }
 
@@ -501,6 +495,14 @@ private fun StudyMaterialCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (material.attachmentCount > 0L) {
+                StatusPill(
+                    text = material.attachmentSummary.ifBlank { "${material.attachmentCount} file(s) attached" },
+                    containerColor = RoyalNavyContainer,
+                    contentColor = RoyalNavyDark,
+                    icon = Icons.Rounded.AttachFile
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -515,13 +517,20 @@ private fun StudyMaterialCard(
                     modifier = Modifier.weight(1f)
                 )
                 FilledTonalButton(
-                    onClick = onDownload,
+                    onClick = if (material.attachmentCount > 0L) onRead else onDownload,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("download_note_button")
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = "Download note", modifier = Modifier.size(16.dp))
+                    Icon(
+                        imageVector = if (material.attachmentCount > 0L) Icons.Rounded.AttachFile else Icons.Rounded.Download,
+                        contentDescription = if (material.attachmentCount > 0L) "Open attachments" else "Download note",
+                        modifier = Modifier.size(16.dp)
+                    )
                     Spacer(Modifier.width(5.dp))
-                    Text("Download", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = if (material.attachmentCount > 0L) "Open Files" else "Download",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
         }
@@ -836,11 +845,191 @@ private fun GradeSubmissionDialog(
 }
 
 @Composable
+private fun StudyMaterialReaderDialog(
+    material: StudyMaterial,
+    onLoadAttachments: suspend (String) -> Result<List<MaterialAttachment>>,
+    onOpenAttachment: (MaterialAttachment) -> Unit,
+    onSaveAttachment: (MaterialAttachment) -> Unit,
+    onDownloadSummary: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var attachments by remember(material.id) { mutableStateOf<List<MaterialAttachment>>(emptyList()) }
+    var isLoading by remember(material.id) { mutableStateOf(material.attachmentCount > 0L) }
+    var loadError by remember(material.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(material.id, material.attachmentCount) {
+        if (material.attachmentCount > 0L) {
+            isLoading = true
+            loadError = null
+            onLoadAttachments(material.id)
+                .onSuccess { attachments = it }
+                .onFailure { loadError = it.localizedMessage ?: "Could not load attached files." }
+            isLoading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TrackBadge(trackRaw = material.track)
+                Text(material.title, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "${material.subject} • ${material.courseOrClass}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    material.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = material.contentBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                if (material.attachmentCount > 0L) {
+                    Text(
+                        text = "Attached Files (${material.attachmentCount})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RoyalNavy
+                    )
+                    when {
+                        isLoading -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Loading PDF & images...", style = MaterialTheme.typography.bodySmall)
+                        }
+                        loadError != null -> Text(
+                            text = loadError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        else -> attachments.forEach { att ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (att.isImage) {
+                                        val bmp = remember(att.groupId) {
+                                            runCatching {
+                                                BitmapFactory.decodeByteArray(att.bytes, 0, att.bytes.size)?.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = att.fileName,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (att.isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Image,
+                                            contentDescription = null,
+                                            tint = if (att.isPdf) Color(0xFFB3261E) else MissionEmerald
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = att.fileName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = FileExportHelper.formatFileSize(att.sizeBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(
+                                            onClick = { onOpenAttachment(att) },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Open", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onSaveAttachment(att) },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Save", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (material.externalUrl.isNotBlank()) {
+                    Text(
+                        text = "Reference: ${material.externalUrl}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RoyalNavy
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDownloadSummary) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save Note (.txt)")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
 private fun PublishMaterialDialog(
     defaultTrack: TrackFilter,
     onDismiss: () -> Unit,
-    onPublish: (String, String, TrackFilter, String, String, String, String, String) -> Unit
+    onPublish: (String, String, TrackFilter, String, String, String, String, String, List<PreparedUploadFile>) -> Unit,
+    onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var subject by remember { mutableStateOf("") }
     var track by remember { mutableStateOf(defaultTrack) }
@@ -849,6 +1038,46 @@ private fun PublishMaterialDialog(
     var contentBody by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
     var externalUrl by remember { mutableStateOf("") }
+    var attachments by remember { mutableStateOf<List<PreparedUploadFile>>(emptyList()) }
+
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (attachments.size >= 6) {
+                onMessage("Maximum 6 attachments per study note.")
+            } else {
+                FileExportHelper.prepareStudyAttachmentFromUri(context, uri)
+                    .onSuccess { file ->
+                        attachments = attachments + file
+                        if (fileName.isBlank()) fileName = file.fileName
+                    }
+                    .onFailure { onMessage(it.localizedMessage ?: "Failed to attach PDF.") }
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val remaining = (6 - attachments.size).coerceAtLeast(0)
+            if (remaining == 0) {
+                onMessage("Maximum 6 attachments per study note.")
+                return@rememberLauncherForActivityResult
+            }
+            val added = mutableListOf<PreparedUploadFile>()
+            uris.take(remaining).forEach { uri ->
+                FileExportHelper.prepareStudyAttachmentFromUri(context, uri)
+                    .onSuccess { added.add(it) }
+                    .onFailure { onMessage(it.localizedMessage ?: "Could not load selected image.") }
+            }
+            if (added.isNotEmpty()) {
+                attachments = attachments + added
+                if (fileName.isBlank()) fileName = added.first().fileName
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -862,16 +1091,87 @@ private fun PublishMaterialDialog(
                 OutlinedTextField(title, { title = it }, label = { Text("Title *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(subject, { subject = it }, label = { Text("Subject *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(course, { course = it }, label = { Text("Course / Class") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(description, { description = it }, label = { Text("Short Summary *") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(contentBody, { contentBody = it }, label = { Text("Full Notes Content *") }, minLines = 4, maxLines = 6, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(fileName, { fileName = it }, label = { Text("File Name (e.g., excel_notes.txt)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(externalUrl, { externalUrl = it }, label = { Text("Optional PDF / Drive URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(description, { description = it }, label = { Text("Short Summary") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    contentBody,
+                    { contentBody = it },
+                    label = { Text(if (attachments.isEmpty()) "Full Notes Content *" else "Additional Notes (optional)") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Direct PDF & Image attachment pickers
+                Text("Attach PDF or Images (up to 6 files)", style = MaterialTheme.typography.labelLarge, color = RoyalNavy)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("attach_note_pdf_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color(0xFFB3261E))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Add PDF", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("attach_note_image_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp), tint = MissionEmerald)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Add Images", maxLines = 1)
+                    }
+                }
+                Text(
+                    "PDFs up to 2.3 MB • Images are auto-compressed for fast downloads.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                attachments.forEachIndexed { idx, file ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MissionEmeraldContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (file.isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = if (file.isPdf) Color(0xFFB3261E) else MissionEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(file.fileName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(FileExportHelper.formatFileSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall, color = MissionEmeraldDark)
+                            }
+                            IconButton(
+                                onClick = { attachments = attachments.filterIndexed { i, _ -> i != idx } }
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove attachment", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(externalUrl, { externalUrl = it }, label = { Text("Optional Drive / External URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             Button(
-                onClick = { onPublish(title, subject, track, course, description, contentBody, fileName, externalUrl) },
-                enabled = title.trim().length >= 2 && contentBody.trim().length >= 2
+                onClick = { onPublish(title, subject, track, course, description, contentBody, fileName, externalUrl, attachments) },
+                enabled = title.trim().length >= 2 && (contentBody.trim().length >= 2 || attachments.isNotEmpty())
             ) {
                 Text("Publish")
             }

@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,7 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
@@ -39,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,22 +65,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.EncodedImageResult
+import com.example.data.FileExportHelper
 import com.example.model.Announcement
 import com.example.model.AnnouncementCategory
 import com.example.model.AnnouncementPriority
 import com.example.model.AttendanceRecord
 import com.example.model.AttendanceStatus
+import com.example.model.CENTER_UPI_ID
+import com.example.model.CENTER_UPI_NAME
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
 import com.example.model.PaymentMethod
 import com.example.model.TrackFilter
 import com.example.model.UserProfile
 import com.example.model.UserRole
+import com.example.ui.components.Base64ImageView
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
@@ -112,7 +128,8 @@ fun CampusScreen(
         monthLabel: String,
         amountInr: Long,
         method: PaymentMethod,
-        txRef: String
+        txRef: String,
+        screenshot: EncodedImageResult?
     ) -> Unit,
     onPostAnnouncement: (
         title: String,
@@ -317,6 +334,49 @@ fun CampusScreen(
                                         FeeSummaryCol("Pending", "₹$pendingTotal", CrestGoldContainer)
                                         FeeSummaryCol("Due", "₹$dueTotal", SaffronAmberContainer)
                                     }
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White.copy(alpha = 0.14f)
+                                    ) {
+                                        @Suppress("DEPRECATION")
+                                        val clipboard = LocalClipboardManager.current
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    "Direct UPI ID",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFD6E2FF)
+                                                )
+                                                Text(
+                                                    CENTER_UPI_ID,
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color.White
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(CENTER_UPI_ID))
+                                                    onMessage("UPI ID copied: $CENTER_UPI_ID")
+                                                }
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copy UPI ID",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Button(
                                         onClick = { showNewFeeDialog = true },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = RoyalNavyDark),
@@ -326,7 +386,7 @@ fun CampusScreen(
                                     ) {
                                         Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Pay Tuition Fee Online")
+                                        Text("Pay via UPI & Send Screenshot")
                                     }
                                 }
                             }
@@ -401,12 +461,13 @@ fun CampusScreen(
         PayTuitionFeeDialog(
             existingDue = payDialogTarget,
             studentName = profile.displayName,
+            studentUniqueId = profile.uniqueId,
             onDismiss = {
                 showNewFeeDialog = false
                 payDialogTarget = null
             },
-            onSubmit = { title, month, amount, method, txRef ->
-                onSubmitFeePayment(payDialogTarget, title, month, amount, method, txRef)
+            onSubmit = { title, month, amount, method, txRef, screenshot ->
+                onSubmitFeePayment(payDialogTarget, title, month, amount, method, txRef, screenshot)
                 showNewFeeDialog = false
                 payDialogTarget = null
             },
@@ -613,28 +674,57 @@ private fun FeeItemCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (fee.screenshotBase64.isNotBlank()) {
+                StatusPill(
+                    text = "Payment screenshot sent",
+                    containerColor = RoyalNavyContainer,
+                    contentColor = RoyalNavyDark,
+                    icon = Icons.Rounded.Image
+                )
+            }
         }
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
 private fun PayTuitionFeeDialog(
     existingDue: FeePayment?,
     studentName: String,
+    studentUniqueId: String,
     onDismiss: () -> Unit,
-    onSubmit: (String, String, Long, PaymentMethod, String) -> Unit,
+    onSubmit: (String, String, Long, PaymentMethod, String, EncodedImageResult?) -> Unit,
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var title by remember { mutableStateOf(existingDue?.title ?: "Monthly Tuition Fee") }
     var month by remember { mutableStateOf(existingDue?.monthLabel ?: SimpleDateFormat("MMM yyyy", Locale.US).format(Date())) }
     var amount by remember { mutableStateOf(existingDue?.amountInr?.toString() ?: "800") }
     var method by remember { mutableStateOf(PaymentMethod.UPI) }
     var txRef by remember { mutableStateOf("") }
+    var screenshot by remember { mutableStateOf<EncodedImageResult?>(null) }
+
+    val screenshotPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            FileExportHelper.encodeImageUriForCloud(
+                context = context,
+                uri = uri,
+                subfolder = "payment_screenshots",
+                maxDimension = 1080,
+                initialQuality = 74,
+                maxBase64Chars = 420_000
+            )
+                .onSuccess { screenshot = it }
+                .onFailure { onMessage(it.localizedMessage ?: "Failed to attach screenshot.") }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Online Tuition Fee Payment") },
+        title = { Text("Direct UPI Fee Payment") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -642,14 +732,34 @@ private fun PayTuitionFeeDialog(
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = CrestGoldContainer.copy(alpha = 0.7f)
+                    color = RoyalNavyContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        "Complete payment via your UPI/Bank app, then submit the UTR/Transaction ID below. Admin will verify and issue your official receipt.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF5A3E00),
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Pay to UPI ID", style = MaterialTheme.typography.labelSmall, color = RoyalNavyDark)
+                            Text(
+                                CENTER_UPI_ID,
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RoyalNavy
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(CENTER_UPI_ID))
+                                onMessage("UPI ID copied: $CENTER_UPI_ID")
+                            }
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy UPI ID", tint = RoyalNavy, modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = title,
@@ -696,25 +806,78 @@ private fun PayTuitionFeeDialog(
                     }
                 }
                 if (method == PaymentMethod.UPI) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             val amt = amount.toLongOrNull() ?: 0L
+                            val note = "$studentUniqueId $studentName $month Fee".take(60)
                             val upiUri = Uri.parse(
-                                "upi://pay?pa=nyclm@upi&pn=NYCLM%20Center&am=$amt&cu=INR&tn=${Uri.encode("$studentName $month Fee")}"
+                                "upi://pay?pa=$CENTER_UPI_ID&pn=${Uri.encode(CENTER_UPI_NAME)}&am=$amt&cu=INR&tn=${Uri.encode(note)}"
                             )
                             val intent = Intent(Intent.ACTION_VIEW, upiUri)
                             runCatching { context.startActivity(intent) }
-                                .onFailure { onMessage("No UPI app detected. Enter your payment reference after paying.") }
+                                .onFailure { onMessage("No UPI app detected. Pay to $CENTER_UPI_ID and upload your screenshot below.") }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("launch_upi_app_button")
                     ) {
-                        Text("Open UPI App to Pay ₹$amount")
+                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pay ₹$amount via UPI App")
                     }
                 }
+
+                // Payment Screenshot Picker & Preview
+                OutlinedButton(
+                    onClick = {
+                        screenshotPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("attach_payment_screenshot_button")
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (screenshot == null) "Attach Payment Screenshot" else "Change Screenshot",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                screenshot?.let { shot ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MissionEmeraldContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MissionEmerald.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Base64ImageView(
+                                base64 = shot.base64,
+                                contentDescription = "Payment screenshot preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 160.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Text(
+                                text = "Attached: ${shot.fileName} (${FileExportHelper.formatFileSize(shot.byteSize)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MissionEmeraldDark
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = txRef,
                     onValueChange = { txRef = it },
-                    label = { Text("UTR / Transaction Reference ID *") },
+                    label = { Text(if (screenshot == null) "UTR / Transaction Reference ID *" else "UTR / Reference ID (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -723,9 +886,9 @@ private fun PayTuitionFeeDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSubmit(title, month, amount.toLongOrNull() ?: 0L, method, txRef)
+                    onSubmit(title, month, amount.toLongOrNull() ?: 0L, method, txRef, screenshot)
                 },
-                enabled = txRef.trim().length >= 4 && (amount.toLongOrNull() ?: 0L) > 0L
+                enabled = (amount.toLongOrNull() ?: 0L) > 0L && (txRef.trim().length >= 4 || screenshot != null)
             ) {
                 Text("Submit Payment")
             }

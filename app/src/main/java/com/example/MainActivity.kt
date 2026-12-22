@@ -358,12 +358,14 @@ private fun PortalScaffold(
                     onUpdateProfile = { name, track, course, batch, phone, guardian ->
                         viewModel.updateMyProfile(name, track, course, batch, phone, guardian)
                     },
+                    onUpdatePhoto = viewModel::updateMyProfilePhoto,
                     onCopiedId = { viewModel.emitMessage("Unique ID copied!") },
                     onOpenDocs = {
                         showProfile = false
                         currentTab = PortalTab.VAULT
                     },
-                    onSignOut = onSignOut
+                    onSignOut = onSignOut,
+                    onMessage = viewModel::emitMessage
                 )
             } else when (currentTab) {
                 PortalTab.HOME -> HomeScreen(
@@ -398,9 +400,10 @@ private fun PortalScaffold(
                     submissions = submissions,
                     selectedTrackFilter = selectedTrackFilter,
                     onSelectTrackFilter = viewModel::setTrackFilter,
-                    onPublishMaterial = { title, subject, track, course, desc, content, fileName, extUrl ->
-                        viewModel.publishMaterial(profile, title, subject, track, course, desc, content, fileName, extUrl)
+                    onPublishMaterial = { title, subject, track, course, desc, content, fileName, extUrl, attachments ->
+                        viewModel.publishMaterial(profile, title, subject, track, course, desc, content, fileName, extUrl, attachments)
                     },
+                    onLoadAttachments = viewModel::loadMaterialAttachments,
                     onCreateAssignment = { title, subject, track, course, instructions, dueDate, maxMarks ->
                         viewModel.createAssignment(profile, title, subject, track, course, instructions, dueDate, maxMarks)
                     },
@@ -420,6 +423,7 @@ private fun PortalScaffold(
                     onUploadDocument = { docType, idNum, copied, notes ->
                         viewModel.uploadDocument(profile, docType, idNum, copied, notes)
                     },
+                    onUpdatePhoto = viewModel::updateMyProfilePhoto,
                     onMessage = viewModel::emitMessage
                 )
 
@@ -435,8 +439,8 @@ private fun PortalScaffold(
                     onMarkAttendance = { student, dateKey, status ->
                         viewModel.markAttendance(profile, student, dateKey, status)
                     },
-                    onSubmitFeePayment = { due, title, month, amount, method, txRef ->
-                        viewModel.submitFeePayment(profile, due, title, month, amount, method, txRef)
+                    onSubmitFeePayment = { due, title, month, amount, method, txRef, screenshot ->
+                        viewModel.submitFeePayment(profile, due, title, month, amount, method, txRef, screenshot)
                     },
                     onPostAnnouncement = { title, body, cat, track, prio ->
                         viewModel.postAnnouncement(profile, title, body, cat, track, prio)
