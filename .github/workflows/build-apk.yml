@@ -129,10 +129,25 @@ jobs:
       - name: Build Debug APK
         run: |
           set -o pipefail
-          if ! gradle :app:assembleDebug \
-              --no-daemon \
-              --no-configuration-cache \
-              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" 2>&1 | tee gradle-build.log; then
+          BUILD_OK=0
+          for ATTEMPT in 1 2 3; do
+            echo "=== Gradle build attempt $ATTEMPT/3 ==="
+            if gradle :app:assembleDebug \
+                --no-daemon \
+                --no-configuration-cache \
+                -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" 2>&1 | tee gradle-build.log; then
+              BUILD_OK=1
+              break
+            fi
+            if [ "$ATTEMPT" -lt 3 ] && grep -qE "status code 429|Too Many Requests|Connection reset|Read timed out|Could not GET" gradle-build.log; then
+              WAIT=$((ATTEMPT * 20))
+              echo "Transient download/rate-limit error detected. Waiting ${WAIT}s before retry..."
+              sleep "$WAIT"
+            else
+              break
+            fi
+          done
+          if [ "$BUILD_OK" -ne 1 ]; then
             echo "### Build Error (copy this)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             grep -E "FAILED|^e: |ERROR:|FAILURE:|What went wrong:|Execution failed|^> |Unresolved reference" gradle-build.log | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || tail -n 30 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
