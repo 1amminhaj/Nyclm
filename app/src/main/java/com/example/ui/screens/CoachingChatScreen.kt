@@ -130,6 +130,7 @@ fun CoachingChatScreen(
         priority: AnnouncementPriority,
         shareToChat: Boolean
     ) -> Unit = { _, _, _, _, _, _ -> },
+    onOpenProfile: () -> Unit = {},
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -147,7 +148,15 @@ fun CoachingChatScreen(
             EmptyStateCard(
                 icon = Icons.Rounded.Lock,
                 title = "Coaching Center Chat Only",
-                message = "This discussion room is reserved for Coaching Center students, dual-enrolled students, teachers, and Admin. You can update your enrollment in Profile if you join Coaching."
+                message = "This discussion room is for Coaching Center students, dual-enrolled (Both) students, teachers, and Admin. Add Coaching Center in your profile to join the chat.",
+                action = {
+                    Button(
+                        onClick = onOpenProfile,
+                        modifier = Modifier.testTag("chat_locked_edit_profile_button")
+                    ) {
+                        Text("Open My Profile")
+                    }
+                }
             )
         }
         return

@@ -208,6 +208,94 @@ fun HomeScreen(
             }
         }
 
+        // Coaching Center Group Chat Banner (prominent above the fold)
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { onNavigateToChat() }
+                    .testTag("home_coaching_chat_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.5.dp, SaffronAmber.copy(alpha = 0.7f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    SaffronAmberContainer.copy(alpha = 0.7f),
+                                    MaterialTheme.colorScheme.surface
+                                )
+                            )
+                        )
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SaffronAmber),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forum,
+                            contentDescription = "Open Coaching Group Chat",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Coaching Group Chat",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (hasCoachingChat && coachingMessageCount > 0) {
+                                StatusPill(
+                                    text = "$coachingMessageCount",
+                                    containerColor = SaffronAmber,
+                                    contentColor = Color.White
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (hasCoachingChat) {
+                                latestCoachingPreview.ifBlank { "Chat with students & Admin • Share photos" }
+                            } else {
+                                "For Coaching & dual-enrolled students — tap for info"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "Open chat",
+                        tint = SaffronAmberDark,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
         // Separate Computer Center & Coaching Center Entry Cards
         item {
             SectionHeader(
@@ -245,92 +333,6 @@ fun HomeScreen(
                         .weight(1f)
                         .testTag("home_coaching_section_card")
                 )
-            }
-        }
-
-        // Coaching Center Group Chat Banner (Coaching/Both students, Teachers, Admin)
-        if (hasCoachingChat) {
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { onNavigateToChat() }
-                        .testTag("home_coaching_chat_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.25.dp, SaffronAmber.copy(alpha = 0.55f)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        SaffronAmberContainer.copy(alpha = 0.55f),
-                                        MaterialTheme.colorScheme.surface
-                                    )
-                                )
-                            )
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(SaffronAmber),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Forum,
-                                contentDescription = "Open Coaching Group Chat",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Coaching Group Chat",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (coachingMessageCount > 0) {
-                                    StatusPill(
-                                        text = "$coachingMessageCount",
-                                        containerColor = SaffronAmber,
-                                        contentColor = Color.White
-                                    )
-                                }
-                            }
-                            Text(
-                                text = latestCoachingPreview.ifBlank { "Chat with students & Admin • Share photos" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Open chat",
-                            tint = SaffronAmberDark,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
             }
         }
 

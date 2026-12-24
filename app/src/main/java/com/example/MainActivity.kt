@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -106,6 +108,7 @@ enum class PortalTab(
 ) {
     HOME("Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
     STUDY("Study", Icons.Rounded.Assignment, Icons.Outlined.Assignment, "nav_study"),
+    CHAT("Chat", Icons.Rounded.Forum, Icons.Outlined.Forum, "nav_chat"),
     VAULT("Vault", Icons.Rounded.FolderShared, Icons.Outlined.FolderShared, "nav_vault"),
     CAMPUS("Campus", Icons.Rounded.EventAvailable, Icons.Outlined.EventAvailable, "nav_campus"),
     ADMIN("Manage", Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_admin")
@@ -296,10 +299,9 @@ private fun PortalScaffold(
 ) {
     val context = LocalContext.current
     val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
-    val hasCoachingChat = isStaff || profile.trackEnum.includesCoaching
     val tabs = remember(isStaff) {
-        if (isStaff) PortalTab.entries
-        else listOf(PortalTab.HOME, PortalTab.STUDY, PortalTab.VAULT, PortalTab.CAMPUS)
+        if (isStaff) listOf(PortalTab.HOME, PortalTab.STUDY, PortalTab.VAULT, PortalTab.CAMPUS, PortalTab.ADMIN)
+        else listOf(PortalTab.HOME, PortalTab.STUDY, PortalTab.CHAT, PortalTab.VAULT, PortalTab.CAMPUS)
     }
 
     var currentTab by remember { mutableStateOf(PortalTab.HOME) }
@@ -355,10 +357,11 @@ private fun PortalScaffold(
         showProfile -> "My Profile"
         else -> when (currentTab) {
             PortalTab.HOME -> "NYCLM Portal"
-            PortalTab.STUDY -> "Notes & Assignments"
-            PortalTab.VAULT -> "Documents, ID & Certs"
-            PortalTab.CAMPUS -> "Attendance, Fees & Notices"
-            PortalTab.ADMIN -> "Manage & Reports"
+            PortalTab.STUDY -> "Notes & Tasks"
+            PortalTab.CHAT -> "Coaching Chat"
+            PortalTab.VAULT -> "Docs & ID Card"
+            PortalTab.CAMPUS -> "Campus"
+            PortalTab.ADMIN -> "Manage"
         }
     }
 
@@ -401,19 +404,36 @@ private fun PortalScaffold(
                     }
                 },
                 actions = {
-                    if (hasCoachingChat) {
-                        IconButton(
+                    if (!showChat) {
+                        Surface(
                             onClick = {
                                 showProfile = false
-                                showChat = !showChat
+                                showChat = true
                             },
-                            modifier = Modifier.testTag("top_chat_button")
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                            color = com.example.ui.theme.SaffronAmber,
+                            contentColor = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag("top_chat_button")
                         ) {
-                            Icon(
-                                imageVector = if (showChat) Icons.Rounded.Forum else Icons.Outlined.Forum,
-                                contentDescription = "Open Coaching Chat",
-                                tint = MaterialTheme.colorScheme.tertiary
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forum,
+                                    contentDescription = "Open Chat",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Chat",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     IconButton(
@@ -432,6 +452,21 @@ private fun PortalScaffold(
                 }
             )
         },
+        floatingActionButton = {
+            if (!showChat && !showProfile && currentTab == PortalTab.HOME) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        showProfile = false
+                        showChat = true
+                    },
+                    icon = { Icon(Icons.Rounded.Forum, contentDescription = null) },
+                    text = { Text("Coaching Chat", fontWeight = FontWeight.Bold) },
+                    containerColor = com.example.ui.theme.SaffronAmber,
+                    contentColor = androidx.compose.ui.graphics.Color.White,
+                    modifier = Modifier.testTag("home_chat_fab")
+                )
+            }
+        },
         bottomBar = {
             if (!showProfile && !showChat) {
                 NavigationBar(
@@ -442,7 +477,13 @@ private fun PortalScaffold(
                         val selected = currentTab == tab
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { currentTab = tab },
+                            onClick = {
+                                if (tab == PortalTab.CHAT) {
+                                    showChat = true
+                                } else {
+                                    currentTab = tab
+                                }
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -475,6 +516,10 @@ private fun PortalScaffold(
                     onDeleteMessage = viewModel::deleteCoachingMessage,
                     onPostAnnouncement = { title, body, cat, track, prio, shareToChat ->
                         viewModel.postAnnouncement(profile, title, body, cat, track, prio, shareToChat)
+                    },
+                    onOpenProfile = {
+                        showChat = false
+                        showProfile = true
                     },
                     onMessage = viewModel::emitMessage
                 )
@@ -614,6 +659,11 @@ private fun PortalScaffold(
                     onIssueCertificate = viewModel::issueCertificate,
                     onMessage = viewModel::emitMessage
                 )
+
+                PortalTab.CHAT -> LaunchedEffect(Unit) {
+                    currentTab = PortalTab.HOME
+                    showChat = true
+                }
             }
         }
     }
