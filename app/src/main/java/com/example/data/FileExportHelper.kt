@@ -315,9 +315,14 @@ object FileExportHelper {
             val page = pdf.startPage(pageInfo)
             val canvas = page.canvas
 
-            val isComputer = profile.trackEnum == CenterTrack.COMPUTER
             val primaryColor = AndroidColor.parseColor("#0F2D7A")
-            val accentColor = AndroidColor.parseColor(if (isComputer) "#1B7F37" else "#D96114")
+            val accentColor = AndroidColor.parseColor(
+                when (profile.trackEnum) {
+                    CenterTrack.COMPUTER -> "#1B7F37"
+                    CenterTrack.COACHING -> "#D96114"
+                    CenterTrack.BOTH -> "#0F2D7A"
+                }
+            )
             val goldColor = AndroidColor.parseColor("#C99110")
 
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -441,12 +446,17 @@ object FileExportHelper {
             }
 
             // Footer strip
-            paint.color = goldColor
+            val isSuspended = profile.idStatus.equals("SUSPENDED", ignoreCase = true)
+            paint.color = if (isSuspended) AndroidColor.parseColor("#B3261E") else goldColor
             canvas.drawRect(RectF(10f, 326f, 590f, 330f), paint)
-            paint.color = AndroidColor.parseColor("#3E4968")
+            paint.color = if (isSuspended) AndroidColor.parseColor("#B3261E") else AndroidColor.parseColor("#3E4968")
             paint.textSize = 10f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText("Verified via NYCLM Digital Portal • Valid for Academic Session 2026–2027", 34f, 353f, paint)
+            canvas.drawText(
+                if (isSuspended) "STATUS: SUSPENDED • Contact Center Office for Reactivation"
+                else "Verified via NYCLM Digital Portal • Valid for Academic Session 2026–2027",
+                34f, 353f, paint
+            )
             paint.textAlign = Paint.Align.RIGHT
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.color = primaryColor
@@ -597,8 +607,9 @@ object FileExportHelper {
                 appendLine("SECTION SUMMARY")
                 appendLine("Metric,Value")
                 appendLine("Total Accounts,${users.size}")
-                appendLine("Computer Center Students,${users.count { it.roleEnum.name == "STUDENT" && it.trackEnum == CenterTrack.COMPUTER }}")
-                appendLine("Coaching Center Students,${users.count { it.roleEnum.name == "STUDENT" && it.trackEnum == CenterTrack.COACHING }}")
+                appendLine("Computer Center Students,${users.count { it.roleEnum.name == "STUDENT" && it.trackEnum.includesComputer }}")
+                appendLine("Coaching Center Students,${users.count { it.roleEnum.name == "STUDENT" && it.trackEnum.includesCoaching }}")
+                appendLine("Dual-Enrolled (Both),${users.count { it.roleEnum.name == "STUDENT" && it.trackEnum == CenterTrack.BOTH }}")
                 appendLine("Teachers,${users.count { it.roleEnum.name == "TEACHER" }}")
                 appendLine("Admins,${users.count { it.roleEnum.name == "ADMIN" }}")
                 appendLine("Total Attendance Entries,${attendance.size}")
@@ -611,12 +622,13 @@ object FileExportHelper {
                 appendLine("Certificates Issued,${certificates.size}")
                 appendLine()
                 appendLine("USER ROSTER")
-                appendLine("Unique ID,Name,Role,Track,Course/Class,Batch,Phone,Email")
+                appendLine("Unique ID,Name,Role,ID Status,Track,Course/Class,Batch,Phone,Email,Created By Admin")
                 users.forEach { u ->
                     appendLine(
                         listOf(
-                            u.uniqueId, u.displayName, u.role, u.track,
-                            u.courseOrClass, u.batch, u.phone, u.email
+                            u.uniqueId, u.displayName, u.role, u.idStatus, u.track,
+                            u.courseOrClass, u.batch, u.phone, u.email.ifBlank { "None" },
+                            if (u.createdByAdmin) "Yes" else "No"
                         ).joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
                     )
                 }

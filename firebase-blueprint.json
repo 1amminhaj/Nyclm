@@ -10,7 +10,7 @@
         "displayName": { "type": "string" },
         "email": { "type": "string" },
         "role": { "type": "string", "enum": ["STUDENT", "TEACHER", "ADMIN"] },
-        "track": { "type": "string", "enum": ["COMPUTER", "COACHING"] },
+        "track": { "type": "string", "enum": ["COMPUTER", "COACHING", "BOTH"] },
         "courseOrClass": { "type": "string" },
         "batch": { "type": "string" },
         "phone": { "type": "string" },
@@ -199,6 +199,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["studentUid", "studentUniqueId", "studentName", "track", "courseName", "duration", "grade", "percentage", "certificateNo", "issueDate", "issuedByUid", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Coaching Center group chat message with optional compressed image attachment.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "enum": ["coaching"] },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUniqueId": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["STUDENT", "TEACHER", "ADMIN"] },
+        "senderCourse": { "type": "string" },
+        "text": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "imageFileName": { "type": "string" },
+        "imageMimeType": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["CHAT", "ANNOUNCEMENT"] },
+        "announcementTitle": { "type": "string" },
+        "announcementPriority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "announcementCategory": { "type": "string", "enum": ["GENERAL", "EXAM", "HOLIDAY", "FEE", "BATCH"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderUid", "senderName", "senderUniqueId", "senderRole", "createdAt"]
     }
   },
   "firestore": {
@@ -241,6 +264,10 @@
     "/certificates/{certId}": {
       "schema": { "$ref": "#/entities/CertificateRecord" },
       "description": "Official Computer Center completion certificates."
+    },
+    "/coachingMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Coaching Center group chat messages and shared images accessible to Coaching/Both students, Teachers, and Admin."
     }
   }
 }

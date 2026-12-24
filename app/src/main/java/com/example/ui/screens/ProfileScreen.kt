@@ -62,6 +62,7 @@ import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
 import com.example.model.CenterTrack
 import com.example.model.UserProfile
+import com.example.ui.components.CenterTrackMultiSelector
 import com.example.ui.components.ProfilePhotoSurface
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
@@ -308,22 +309,10 @@ fun ProfileScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CenterTrack.entries.forEach { t ->
-                            if (track == t) {
-                                Button(
-                                    onClick = { track = t },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RoyalNavy),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text(t.shortLabel, maxLines = 1) }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { track = t },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text(t.shortLabel, maxLines = 1) }
-                            }
-                        }
-                    }
+                    CenterTrackMultiSelector(
+                        selectedTrack = track,
+                        onTrackChanged = { track = it }
+                    )
                     OutlinedTextField(name, { name = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(course, { course = it }, label = { Text("Course / Class") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(batch, { batch = it }, label = { Text("Batch Timing") }, singleLine = true, modifier = Modifier.fillMaxWidth())

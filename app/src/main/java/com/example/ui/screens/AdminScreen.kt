@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -24,13 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,7 +41,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
 import com.example.model.AttendanceRecord
 import com.example.model.CenterTrack
@@ -71,6 +77,7 @@ import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
+import com.example.model.IdStatus
 import com.example.model.StudentDocument
 import com.example.model.Submission
 import com.example.model.UserProfile
@@ -110,7 +117,33 @@ fun AdminScreen(
     inspectedDocuments: List<StudentDocument>,
     onInspectStudentDocs: (String?) -> Unit,
     onReviewDocument: (String, DocType, DocStatus, String) -> Unit,
-    onUpdateRoleAndTrack: (String, UserRole, CenterTrack, String) -> Unit,
+    onCreateStudentId: (
+        displayName: String,
+        uniqueId: String,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        email: String,
+        photo: EncodedImageResult?
+    ) -> Unit,
+    onUpdateUserId: (
+        target: UserProfile,
+        displayName: String,
+        uniqueId: String,
+        email: String,
+        role: UserRole,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        idStatus: IdStatus,
+        newPhoto: EncodedImageResult?,
+        removePhoto: Boolean
+    ) -> Unit,
+    onDeleteUser: (UserProfile) -> Unit,
     onVerifyFee: (FeePayment, Boolean) -> Unit,
     onCreateFeeDue: (UserProfile, String, String, Long) -> Unit,
     onIssueCertificate: (UserProfile, String, String, String, Long, String) -> Unit,
@@ -121,11 +154,15 @@ fun AdminScreen(
     val isAdmin = currentProfile.roleEnum == UserRole.ADMIN
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showCreateStudentDialog by remember { mutableStateOf(false) }
     var manageUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var docsUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var certUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var feeUserTarget by remember { mutableStateOf<UserProfile?>(null) }
     var previewScreenshotFee by remember { mutableStateOf<FeePayment?>(null) }
+    var pendingIdCardPdfUser by remember { mutableStateOf<UserProfile?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var userFilter by remember { mutableStateOf("ALL") }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -138,8 +175,41 @@ fun AdminScreen(
         }
     }
 
-    val computerCount = users.count { it.roleEnum == UserRole.STUDENT && it.trackEnum == CenterTrack.COMPUTER }
-    val coachingCount = users.count { it.roleEnum == UserRole.STUDENT && it.trackEnum == CenterTrack.COACHING }
+    val exportIdCardLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        val student = pendingIdCardPdfUser
+        pendingIdCardPdfUser = null
+        if (uri != null && student != null) {
+            FileExportHelper.writeIdCardPdfToUri(context, uri, student, student.photoLocalUri)
+                .onSuccess { onMessage("ID Card PDF saved for ${student.displayName}!") }
+                .onFailure { onMessage(it.localizedMessage ?: "Failed to export ID Card PDF.") }
+        }
+    }
+
+    val filteredUsers = remember(users, searchQuery, userFilter) {
+        val q = searchQuery.trim().lowercase()
+        users.filter { u ->
+            val matchesFilter = when (userFilter) {
+                "NO_EMAIL" -> u.createdByAdmin || u.email.isBlank()
+                "COMPUTER" -> u.trackEnum.includesComputer
+                "COACHING" -> u.trackEnum.includesCoaching
+                "BOTH" -> u.trackEnum == CenterTrack.BOTH
+                "SUSPENDED" -> u.idStatusEnum == IdStatus.SUSPENDED
+                else -> true
+            }
+            val matchesQuery = q.isEmpty() ||
+                u.displayName.lowercase().contains(q) ||
+                u.uniqueId.lowercase().contains(q) ||
+                u.courseOrClass.lowercase().contains(q) ||
+                u.phone.lowercase().contains(q) ||
+                u.email.lowercase().contains(q)
+            matchesFilter && matchesQuery
+        }
+    }
+
+    val computerCount = users.count { it.roleEnum == UserRole.STUDENT && it.trackEnum.includesComputer }
+    val coachingCount = users.count { it.roleEnum == UserRole.STUDENT && it.trackEnum.includesCoaching }
     val teacherCount = users.count { it.roleEnum == UserRole.TEACHER }
     val collectedInr = fees.filter { it.statusEnum == FeeStatus.PAID }.sumOf { it.amountInr }
     val pendingFees = fees.filter { it.statusEnum == FeeStatus.PENDING_VERIFICATION }
@@ -155,7 +225,7 @@ fun AdminScreen(
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                text = { Text("Users (${users.size})", maxLines = 1) },
+                text = { Text("IDs (${users.size})", maxLines = 1) },
                 modifier = Modifier.testTag("tab_admin_users")
             )
             Tab(
@@ -258,20 +328,91 @@ fun AdminScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (users.isEmpty()) {
+                    if (isAdmin) {
+                        item {
+                            Button(
+                                onClick = { showCreateStudentDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalNavy),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("admin_add_student_id_button")
+                            ) {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Add Student & Create ID (No Email Needed)")
+                            }
+                        }
+                    }
+
+                    item {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search name, ID, course or phone") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_user_search_input")
+                        )
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "ALL" to "All (${users.size})",
+                                "NO_EMAIL" to "Admin IDs",
+                                "COMPUTER" to "Computer",
+                                "COACHING" to "Coaching",
+                                "BOTH" to "Both",
+                                "SUSPENDED" to "Suspended"
+                            ).forEach { (key, label) ->
+                                FilterChip(
+                                    selected = userFilter == key,
+                                    onClick = { userFilter = key },
+                                    label = { Text(label, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (filteredUsers.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Rounded.Groups,
-                                title = "No registered accounts yet",
-                                message = "Students and teachers will appear here after signing in and completing registration."
+                                title = if (users.isEmpty()) "No student IDs yet" else "No matching IDs",
+                                message = if (users.isEmpty()) {
+                                    "Tap \"Add Student & Create ID\" above to add a student without an email, or wait for students to sign in."
+                                } else {
+                                    "Try clearing your search or choosing a different filter."
+                                }
                             )
                         }
                     } else {
-                        items(users, key = { it.userId }) { user ->
+                        items(filteredUsers, key = { it.userId }) { user ->
                             AdminUserCard(
                                 user = user,
                                 isAdmin = isAdmin,
-                                onManageRole = { manageUserTarget = user },
+                                onManageId = { manageUserTarget = user },
+                                onDownloadIdPdf = {
+                                    pendingIdCardPdfUser = user
+                                    exportIdCardLauncher.launch("NYCLM_ID_${user.uniqueId}.pdf")
+                                },
                                 onReviewDocs = {
                                     docsUserTarget = user
                                     onInspectStudentDocs(user.userId)
@@ -394,56 +535,39 @@ fun AdminScreen(
         }
     }
 
-    // Role & Track management dialog
+    if (showCreateStudentDialog) {
+        CreateStudentIdDialog(
+            onDismiss = { showCreateStudentDialog = false },
+            onCreate = { displayName, uniqueId, track, course, batch, phone, guardian, email, photo ->
+                onCreateStudentId(displayName, uniqueId, track, course, batch, phone, guardian, email, photo)
+                showCreateStudentDialog = false
+            },
+            onMessage = onMessage
+        )
+    }
+
+    // Full ID & Role management dialog
     manageUserTarget?.let { target ->
-        var selectedRole by remember(target.userId) { mutableStateOf(target.roleEnum) }
-        var selectedTrack by remember(target.userId) { mutableStateOf(target.trackEnum) }
-        var batch by remember(target.userId) { mutableStateOf(target.batch) }
-        AlertDialog(
-            onDismissRequest = { manageUserTarget = null },
-            title = { Text("Manage Role: ${target.displayName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(target.uniqueId, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelLarge, color = RoyalNavy)
-                    Text("Role", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UserRole.entries.forEach { role ->
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { selectedRole = role },
-                                color = if (selectedRole == role) RoyalNavy else MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Text(
-                                    role.label,
-                                    color = if (selectedRole == role) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                    Text("Center Track", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CenterTrack.entries.forEach { t ->
-                            if (selectedTrack == t) {
-                                Button(onClick = { selectedTrack = t }, modifier = Modifier.weight(1f)) { Text(t.shortLabel) }
-                            } else {
-                                OutlinedButton(onClick = { selectedTrack = t }, modifier = Modifier.weight(1f)) { Text(t.shortLabel) }
-                            }
-                        }
-                    }
-                    OutlinedTextField(batch, { batch = it }, label = { Text("Batch Timing") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
+        ManageStudentIdDialog(
+            target = target,
+            isSelf = target.userId == currentProfile.userId,
+            onDismiss = { manageUserTarget = null },
+            onSave = { displayName, uniqueId, email, role, track, course, batch, phone, guardian, status, newPhoto, removePhoto ->
+                onUpdateUserId(
+                    target, displayName, uniqueId, email, role, track,
+                    course, batch, phone, guardian, status, newPhoto, removePhoto
+                )
+                manageUserTarget = null
             },
-            confirmButton = {
-                Button(onClick = {
-                    onUpdateRoleAndTrack(target.userId, selectedRole, selectedTrack, batch)
-                    manageUserTarget = null
-                }) { Text("Save Changes") }
+            onDelete = {
+                onDeleteUser(target)
+                manageUserTarget = null
             },
-            dismissButton = { TextButton(onClick = { manageUserTarget = null }) { Text("Cancel") } }
+            onExportIdCard = { previewUser ->
+                pendingIdCardPdfUser = previewUser
+                exportIdCardLauncher.launch("NYCLM_ID_${previewUser.uniqueId}.pdf")
+            },
+            onMessage = onMessage
         )
     }
 
@@ -627,16 +751,22 @@ fun AdminScreen(
 private fun AdminUserCard(
     user: UserProfile,
     isAdmin: Boolean,
-    onManageRole: () -> Unit,
+    onManageId: () -> Unit,
+    onDownloadIdPdf: () -> Unit,
     onReviewDocs: () -> Unit,
     onIssueCert: () -> Unit,
     onAddFeeDue: () -> Unit
 ) {
+    val isSuspended = user.idStatusEnum == IdStatus.SUSPENDED
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        border = BorderStroke(
+            1.dp,
+            if (isSuspended) StatusError.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+        )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -656,7 +786,7 @@ private fun AdminUserCard(
                         displayName = user.displayName,
                         photoBase64 = user.photoBase64,
                         photoLocalPath = user.photoLocalUri,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(44.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(user.displayName, style = MaterialTheme.typography.titleMedium)
@@ -666,13 +796,31 @@ private fun AdminUserCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
+                        Text(
+                            text = if (user.email.isBlank()) "No email ID (Admin-issued ID)" else user.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
                 }
-                StatusPill(
-                    text = user.roleEnum.label,
-                    containerColor = if (user.roleEnum == UserRole.ADMIN) CrestGoldContainer else RoyalNavyContainer,
-                    contentColor = if (user.roleEnum == UserRole.ADMIN) Color(0xFF5A3E00) else RoyalNavyDark
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusPill(
+                        text = user.roleEnum.label,
+                        containerColor = if (user.roleEnum == UserRole.ADMIN) CrestGoldContainer else RoyalNavyContainer,
+                        contentColor = if (user.roleEnum == UserRole.ADMIN) Color(0xFF5A3E00) else RoyalNavyDark
+                    )
+                    if (isSuspended) {
+                        StatusPill(
+                            text = "Suspended",
+                            containerColor = StatusErrorContainer,
+                            contentColor = StatusError
+                        )
+                    }
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -680,6 +828,30 @@ private fun AdminUserCard(
             ) {
                 TrackBadge(user.track)
                 Text(user.batch, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (isAdmin) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = onManageId,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_manage_id_${user.uniqueId}")
+                    ) {
+                        Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Manage ID", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onDownloadIdPdf,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("ID Card PDF", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilledTonalButton(
@@ -693,15 +865,6 @@ private fun AdminUserCard(
                 }
                 if (isAdmin) {
                     FilledTonalButton(
-                        onClick = onManageRole,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Role", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    }
-                    FilledTonalButton(
                         onClick = onAddFeeDue,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
@@ -710,7 +873,7 @@ private fun AdminUserCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Fee", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
-                    if (user.trackEnum == CenterTrack.COMPUTER) {
+                    if (user.trackEnum.includesComputer) {
                         FilledTonalButton(
                             onClick = onIssueCert,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),

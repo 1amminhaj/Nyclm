@@ -116,6 +116,7 @@ fun TrackBadge(
     val label = when {
         isComputer -> "Computer Center"
         isCoaching -> "Coaching Center"
+        trackRaw.equals("BOTH", ignoreCase = true) -> "Computer & Coaching"
         else -> "Both Sections"
     }
 
@@ -454,8 +455,117 @@ fun EmptyStateCard(
 }
 
 @Composable
-fun TrackAccentColor(track: CenterTrack): Color =
-    if (track == CenterTrack.COMPUTER) MissionEmerald else SaffronAmber
+fun TrackAccentColor(track: CenterTrack): Color = when (track) {
+    CenterTrack.COMPUTER -> MissionEmerald
+    CenterTrack.COACHING -> SaffronAmber
+    CenterTrack.BOTH -> RoyalNavy
+}
+
+@Composable
+fun CenterTrackMultiSelector(
+    selectedTrack: CenterTrack,
+    onTrackChanged: (CenterTrack) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val computerSelected = selectedTrack.includesComputer
+    val coachingSelected = selectedTrack.includesCoaching
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Center Section (tap one or both)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (computerSelected && !coachingSelected) return@clickable
+                        onTrackChanged(CenterTrack.fromSelections(!computerSelected, coachingSelected))
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = if (computerSelected) MissionEmeraldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(
+                    width = if (computerSelected) 1.5.dp else 1.dp,
+                    color = if (computerSelected) MissionEmerald else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (computerSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Computer,
+                        contentDescription = null,
+                        tint = if (computerSelected) MissionEmeraldDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Computer",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (computerSelected) MissionEmeraldDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (coachingSelected && !computerSelected) return@clickable
+                        onTrackChanged(CenterTrack.fromSelections(computerSelected, !coachingSelected))
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = if (coachingSelected) SaffronAmberContainer else MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(
+                    width = if (coachingSelected) 1.5.dp else 1.dp,
+                    color = if (coachingSelected) SaffronAmber else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (coachingSelected) Icons.Rounded.CheckCircle else Icons.Rounded.MenuBook,
+                        contentDescription = null,
+                        tint = if (coachingSelected) SaffronAmberDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Coaching",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (coachingSelected) SaffronAmberDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (selectedTrack == CenterTrack.BOTH) {
+            StatusPill(
+                text = "Enrolled in Both: Computer & Coaching",
+                containerColor = RoyalNavyContainer,
+                contentColor = RoyalNavyDark,
+                icon = Icons.Rounded.CheckCircle
+            )
+        }
+    }
+}
 
 @Composable
 fun VerifiedCheckMark() {

@@ -1,10 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,16 +22,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.FolderShared
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AnnouncementNotificationHelper
 import com.example.data.PortalRepository
 import com.example.data.performSignOut
 import com.example.model.UiState
@@ -76,6 +85,7 @@ import com.example.ui.components.NyclmLogoEmblem
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CampusScreen
+import com.example.ui.screens.CoachingChatScreen
 import com.example.ui.screens.DocumentsAndCardsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingScreen
@@ -102,19 +112,33 @@ enum class PortalTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private var openNoticesTrigger by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AnnouncementNotificationHelper.ensureChannel(this)
+        if (intent?.getStringExtra(AnnouncementNotificationHelper.EXTRA_OPEN_TAB) == AnnouncementNotificationHelper.TAB_NOTICES) {
+            openNoticesTrigger++
+        }
         setContent {
             NyclmTheme {
-                NyclmPortalRoot()
+                NyclmPortalRoot(openNoticesTrigger = openNoticesTrigger)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getStringExtra(AnnouncementNotificationHelper.EXTRA_OPEN_TAB) == AnnouncementNotificationHelper.TAB_NOTICES) {
+            openNoticesTrigger++
         }
     }
 }
 
 @Composable
-private fun NyclmPortalRoot() {
+private fun NyclmPortalRoot(openNoticesTrigger: Int) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -146,7 +170,8 @@ private fun NyclmPortalRoot() {
             AuthenticatedPortalApp(
                 viewModel = viewModel,
                 fallbackName = user.displayName ?: "",
-                fallbackEmail = user.email ?: ""
+                fallbackEmail = user.email ?: "",
+                openNoticesTrigger = openNoticesTrigger
             )
         }
     }
@@ -157,7 +182,8 @@ private fun NyclmPortalRoot() {
 private fun AuthenticatedPortalApp(
     viewModel: PortalViewModel,
     fallbackName: String,
-    fallbackEmail: String
+    fallbackEmail: String,
+    openNoticesTrigger: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -184,6 +210,7 @@ private fun AuthenticatedPortalApp(
     val certificatesState by viewModel.certificatesState.collectAsStateWithLifecycle()
     val allUsersState by viewModel.allUsersState.collectAsStateWithLifecycle()
     val inspectedDocsState by viewModel.inspectedDocumentsState.collectAsStateWithLifecycle()
+    val coachingMessagesState by viewModel.coachingMessagesState.collectAsStateWithLifecycle()
 
     val onSignOut: () -> Unit = {
         performSignOut(credentialManager, scope)
@@ -234,7 +261,9 @@ private fun AuthenticatedPortalApp(
                     certificates = (certificatesState as? UiState.Success)?.data.orEmpty(),
                     allUsers = (allUsersState as? UiState.Success)?.data.orEmpty(),
                     inspectedDocs = (inspectedDocsState as? UiState.Success)?.data.orEmpty(),
+                    coachingMessagesState = coachingMessagesState,
                     selectedTrackFilter = selectedTrackFilter,
+                    openNoticesTrigger = openNoticesTrigger,
                     snackbarHostState = snackbarHostState,
                     viewModel = viewModel,
                     onSignOut = onSignOut
@@ -258,12 +287,16 @@ private fun PortalScaffold(
     certificates: List<com.example.model.CertificateRecord>,
     allUsers: List<UserProfile>,
     inspectedDocs: List<com.example.model.StudentDocument>,
+    coachingMessagesState: UiState<List<com.example.model.ChatMessage>>,
     selectedTrackFilter: com.example.model.TrackFilter,
+    openNoticesTrigger: Int,
     snackbarHostState: SnackbarHostState,
     viewModel: PortalViewModel,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    val hasCoachingChat = isStaff || profile.trackEnum.includesCoaching
     val tabs = remember(isStaff) {
         if (isStaff) PortalTab.entries
         else listOf(PortalTab.HOME, PortalTab.STUDY, PortalTab.VAULT, PortalTab.CAMPUS)
@@ -271,19 +304,62 @@ private fun PortalScaffold(
 
     var currentTab by remember { mutableStateOf(PortalTab.HOME) }
     var showProfile by remember { mutableStateOf(false) }
+    var showChat by remember { mutableStateOf(false) }
     var campusInitialTab by remember { mutableIntStateOf(0) }
-
-    BackHandler(enabled = showProfile || currentTab != PortalTab.HOME) {
-        if (showProfile) showProfile = false
-        else currentTab = PortalTab.HOME
+    var notificationsEnabled by remember {
+        mutableStateOf(AnnouncementNotificationHelper.hasNotificationPermission(context))
     }
 
-    val screenTitle = if (showProfile) "My Profile" else when (currentTab) {
-        PortalTab.HOME -> "NYCLM Portal"
-        PortalTab.STUDY -> "Notes & Assignments"
-        PortalTab.VAULT -> "Documents, ID & Certs"
-        PortalTab.CAMPUS -> "Attendance, Fees & Notices"
-        PortalTab.ADMIN -> "Manage & Reports"
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsEnabled = granted && AnnouncementNotificationHelper.hasNotificationPermission(context)
+        if (granted) {
+            viewModel.emitMessage("Announcement phone notifications enabled!")
+        }
+    }
+
+    LaunchedEffect(profile.userId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AnnouncementNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(openNoticesTrigger) {
+        if (openNoticesTrigger > 0) {
+            showChat = false
+            showProfile = false
+            campusInitialTab = 2
+            currentTab = PortalTab.CAMPUS
+        }
+    }
+
+    LaunchedEffect(profile.userId, announcements) {
+        AnnouncementNotificationHelper.processAnnouncements(context, profile, announcements)
+    }
+
+    val coachingMessages = (coachingMessagesState as? UiState.Success)?.data.orEmpty()
+
+    BackHandler(enabled = showChat || showProfile || currentTab != PortalTab.HOME) {
+        when {
+            showChat -> showChat = false
+            showProfile -> showProfile = false
+            else -> currentTab = PortalTab.HOME
+        }
+    }
+
+    val screenTitle = when {
+        showChat -> "Coaching Chat"
+        showProfile -> "My Profile"
+        else -> when (currentTab) {
+            PortalTab.HOME -> "NYCLM Portal"
+            PortalTab.STUDY -> "Notes & Assignments"
+            PortalTab.VAULT -> "Documents, ID & Certs"
+            PortalTab.CAMPUS -> "Attendance, Fees & Notices"
+            PortalTab.ADMIN -> "Manage & Reports"
+        }
     }
 
     Scaffold(
@@ -295,10 +371,27 @@ private fun PortalScaffold(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
+                navigationIcon = {
+                    if (showChat || showProfile) {
+                        IconButton(
+                            onClick = {
+                                if (showChat) showChat = false else showProfile = false
+                            },
+                            modifier = Modifier.testTag("top_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                    }
+                },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        NyclmLogoEmblem(size = 34.dp)
-                        Spacer(Modifier.width(10.dp))
+                        if (!showChat && !showProfile) {
+                            NyclmLogoEmblem(size = 34.dp)
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Text(
                             text = screenTitle,
                             style = MaterialTheme.typography.titleLarge,
@@ -308,8 +401,26 @@ private fun PortalScaffold(
                     }
                 },
                 actions = {
+                    if (hasCoachingChat) {
+                        IconButton(
+                            onClick = {
+                                showProfile = false
+                                showChat = !showChat
+                            },
+                            modifier = Modifier.testTag("top_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showChat) Icons.Rounded.Forum else Icons.Outlined.Forum,
+                                contentDescription = "Open Coaching Chat",
+                                tint = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = { showProfile = !showProfile },
+                        onClick = {
+                            showChat = false
+                            showProfile = !showProfile
+                        },
                         modifier = Modifier.testTag("top_profile_button")
                     ) {
                         Icon(
@@ -322,7 +433,7 @@ private fun PortalScaffold(
             )
         },
         bottomBar = {
-            if (!showProfile) {
+            if (!showProfile && !showChat) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     windowInsets = WindowInsets.navigationBars
@@ -352,7 +463,22 @@ private fun PortalScaffold(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (showProfile) {
+            if (showChat) {
+                CoachingChatScreen(
+                    profile = profile,
+                    messages = coachingMessages,
+                    isLoading = coachingMessagesState is UiState.Loading,
+                    errorMessage = (coachingMessagesState as? UiState.Error)?.message,
+                    onSendMessage = { text, image ->
+                        viewModel.sendCoachingMessage(profile, text, image)
+                    },
+                    onDeleteMessage = viewModel::deleteCoachingMessage,
+                    onPostAnnouncement = { title, body, cat, track, prio, shareToChat ->
+                        viewModel.postAnnouncement(profile, title, body, cat, track, prio, shareToChat)
+                    },
+                    onMessage = viewModel::emitMessage
+                )
+            } else if (showProfile) {
                 ProfileScreen(
                     profile = profile,
                     onUpdateProfile = { name, track, course, batch, phone, guardian ->
@@ -368,30 +494,43 @@ private fun PortalScaffold(
                     onMessage = viewModel::emitMessage
                 )
             } else when (currentTab) {
-                PortalTab.HOME -> HomeScreen(
-                    profile = profile,
-                    documents = documents,
-                    assignments = assignments,
-                    submissions = submissions,
-                    attendance = attendance,
-                    fees = fees,
-                    announcements = announcements,
-                    selectedTrackFilter = selectedTrackFilter,
-                    onSelectTrackFilter = viewModel::setTrackFilter,
-                    onCopiedId = { viewModel.emitMessage("Unique ID copied!") },
-                    onNavigateToStudy = { track ->
-                        if (track != null) viewModel.setTrackFilter(track)
-                        currentTab = PortalTab.STUDY
-                    },
-                    onNavigateToDocs = { currentTab = PortalTab.VAULT },
-                    onNavigateToCampus = { idx ->
-                        campusInitialTab = idx
-                        currentTab = PortalTab.CAMPUS
-                    },
-                    onNavigateToAdmin = {
-                        if (isStaff) currentTab = PortalTab.ADMIN
+                PortalTab.HOME -> {
+                    val lastMsg = coachingMessages.lastOrNull()
+                    val previewText = when {
+                        lastMsg == null -> ""
+                        lastMsg.isAnnouncement -> "Notice: ${lastMsg.announcementTitle.ifBlank { lastMsg.text }}"
+                        lastMsg.hasImage && lastMsg.text.isNotBlank() -> "${lastMsg.senderName}: Photo • ${lastMsg.text}"
+                        lastMsg.hasImage -> "${lastMsg.senderName}: Shared a photo"
+                        else -> "${lastMsg.senderName}: ${lastMsg.text}"
                     }
-                )
+                    HomeScreen(
+                        profile = profile,
+                        documents = documents,
+                        assignments = assignments,
+                        submissions = submissions,
+                        attendance = attendance,
+                        fees = fees,
+                        announcements = announcements,
+                        selectedTrackFilter = selectedTrackFilter,
+                        onSelectTrackFilter = viewModel::setTrackFilter,
+                        onCopiedId = { viewModel.emitMessage("Unique ID copied!") },
+                        onNavigateToStudy = { track ->
+                            if (track != null) viewModel.setTrackFilter(track)
+                            currentTab = PortalTab.STUDY
+                        },
+                        onNavigateToDocs = { currentTab = PortalTab.VAULT },
+                        onNavigateToCampus = { idx ->
+                            campusInitialTab = idx
+                            currentTab = PortalTab.CAMPUS
+                        },
+                        onNavigateToAdmin = {
+                            if (isStaff) currentTab = PortalTab.ADMIN
+                        },
+                        coachingMessageCount = coachingMessages.size,
+                        latestCoachingPreview = previewText,
+                        onNavigateToChat = { showChat = true }
+                    )
+                }
 
                 PortalTab.STUDY -> StudyScreen(
                     profile = profile,
@@ -407,6 +546,7 @@ private fun PortalScaffold(
                     onCreateAssignment = { title, subject, track, course, instructions, dueDate, maxMarks ->
                         viewModel.createAssignment(profile, title, subject, track, course, instructions, dueDate, maxMarks)
                     },
+                    onDeleteAssignment = viewModel::deleteAssignment,
                     onSubmitAssignment = { asg, answer, file, link ->
                         viewModel.submitAssignment(profile, asg, answer, file, link)
                     },
@@ -442,8 +582,16 @@ private fun PortalScaffold(
                     onSubmitFeePayment = { due, title, month, amount, method, txRef, screenshot ->
                         viewModel.submitFeePayment(profile, due, title, month, amount, method, txRef, screenshot)
                     },
-                    onPostAnnouncement = { title, body, cat, track, prio ->
-                        viewModel.postAnnouncement(profile, title, body, cat, track, prio)
+                    onPostAnnouncement = { title, body, cat, track, prio, shareToChat ->
+                        viewModel.postAnnouncement(profile, title, body, cat, track, prio, shareToChat)
+                    },
+                    notificationsEnabled = notificationsEnabled,
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
+                        }
                     },
                     onMessage = viewModel::emitMessage
                 )
@@ -458,7 +606,9 @@ private fun PortalScaffold(
                     inspectedDocuments = inspectedDocs,
                     onInspectStudentDocs = viewModel::inspectStudentDocuments,
                     onReviewDocument = viewModel::reviewDocument,
-                    onUpdateRoleAndTrack = viewModel::updateUserRoleAndTrack,
+                    onCreateStudentId = viewModel::createStudentByAdmin,
+                    onUpdateUserId = viewModel::updateUserIdByAdmin,
+                    onDeleteUser = viewModel::deleteUserByAdmin,
                     onVerifyFee = viewModel::verifyFeePayment,
                     onCreateFeeDue = viewModel::createFeeDue,
                     onIssueCertificate = viewModel::issueCertificate,

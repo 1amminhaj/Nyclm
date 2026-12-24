@@ -29,13 +29,33 @@ enum class UserRole(val label: String) {
     }
 }
 
+enum class IdStatus(val label: String) {
+    ACTIVE("Active"),
+    SUSPENDED("Suspended");
+
+    companion object {
+        fun fromRaw(raw: String?): IdStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ACTIVE
+    }
+}
+
 enum class CenterTrack(val label: String, val shortLabel: String, val prefix: String) {
     COMPUTER("Computer Center", "Computer", "NYC"),
-    COACHING("Coaching Center", "Coaching", "CCH");
+    COACHING("Coaching Center", "Coaching", "CCH"),
+    BOTH("Computer & Coaching", "Both", "NYB");
+
+    val includesComputer: Boolean get() = this == COMPUTER || this == BOTH
+    val includesCoaching: Boolean get() = this == COACHING || this == BOTH
 
     companion object {
         fun fromRaw(raw: String?): CenterTrack =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: COMPUTER
+
+        fun fromSelections(computer: Boolean, coaching: Boolean): CenterTrack = when {
+            computer && coaching -> BOTH
+            coaching -> COACHING
+            else -> COMPUTER
+        }
     }
 }
 
@@ -47,6 +67,7 @@ enum class TrackFilter(val label: String) {
     fun matches(trackRaw: String): Boolean {
         if (this == ALL) return true
         if (trackRaw.equals("ALL", ignoreCase = true)) return true
+        if (trackRaw.equals("BOTH", ignoreCase = true)) return true
         return trackRaw.equals(name, ignoreCase = true)
     }
 
@@ -162,6 +183,15 @@ fun generateUniqueInstituteId(track: CenterTrack, role: UserRole): String {
     return "$prefix-$year-$suffix"
 }
 
+fun generateOfflineStudentDocId(): String {
+    val alphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+    val random = SecureRandom()
+    val suffix = buildString {
+        repeat(6) { append(alphabet[random.nextInt(alphabet.length)]) }
+    }
+    return "stu_${System.currentTimeMillis()}_$suffix"
+}
+
 fun generateReceiptNumber(): String {
     val year = Calendar.getInstance().get(Calendar.YEAR)
     val num = 1000 + SecureRandom().nextInt(9000)
@@ -209,11 +239,14 @@ data class UserProfile(
     val guardianName: String = "",
     val photoLocalUri: String = "",
     val photoBase64: String = "",
+    val idStatus: String = IdStatus.ACTIVE.name,
+    val createdByAdmin: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val roleEnum: UserRole get() = UserRole.fromRaw(role)
     val trackEnum: CenterTrack get() = CenterTrack.fromRaw(track)
+    val idStatusEnum: IdStatus get() = IdStatus.fromRaw(idStatus)
 }
 
 @Keep
@@ -411,3 +444,29 @@ data class CertificateRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val roomId: String = "coaching",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderUniqueId: String = "",
+    val senderRole: String = UserRole.STUDENT.name,
+    val senderCourse: String = "",
+    val text: String = "",
+    val imageBase64: String = "",
+    val imageFileName: String = "",
+    val imageMimeType: String = "",
+    val messageType: String = "CHAT",
+    val announcementTitle: String = "",
+    val announcementPriority: String = "",
+    val announcementCategory: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val senderRoleEnum: UserRole get() = UserRole.fromRaw(senderRole)
+    val hasImage: Boolean get() = imageBase64.isNotBlank()
+    val isAnnouncement: Boolean get() = messageType.equals("ANNOUNCEMENT", ignoreCase = true)
+}
+

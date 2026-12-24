@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Grade
@@ -107,6 +108,7 @@ import com.example.ui.theme.RoyalNavyDark
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.SaffronAmberContainer
 import com.example.ui.theme.SaffronAmberDark
+import com.example.ui.theme.StatusError
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,6 +140,7 @@ fun StudyScreen(
         dueDateText: String,
         maxMarks: Long
     ) -> Unit,
+    onDeleteAssignment: (Assignment) -> Unit,
     onSubmitAssignment: (
         assignment: Assignment,
         answerText: String,
@@ -153,7 +156,8 @@ fun StudyScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    val isAdmin = profile.roleEnum == UserRole.ADMIN
+    val isStaff = isAdmin || profile.roleEnum == UserRole.TEACHER
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -162,6 +166,7 @@ fun StudyScreen(
     var pendingDownloadMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<MaterialAttachment?>(null) }
     var submitTarget by remember { mutableStateOf<Assignment?>(null) }
+    var deleteAssignmentTarget by remember { mutableStateOf<Assignment?>(null) }
     var gradeTarget by remember { mutableStateOf<Submission?>(null) }
     var showPublishNoteDialog by remember { mutableStateOf(false) }
     var showCreateAssignmentDialog by remember { mutableStateOf(false) }
@@ -319,7 +324,9 @@ fun StudyScreen(
                                 AssignmentCard(
                                     assignment = asg,
                                     mySubmission = mySub,
-                                    onUploadTask = { submitTarget = asg }
+                                    isAdmin = isAdmin,
+                                    onUploadTask = { submitTarget = asg },
+                                    onDelete = { deleteAssignmentTarget = asg }
                                 )
                             }
                         }
@@ -450,6 +457,40 @@ fun StudyScreen(
             }
         )
     }
+
+    // Admin Delete Assignment Confirmation Dialog
+    deleteAssignmentTarget?.let { asg ->
+        val linkedCount = submissions.count { it.assignmentId == asg.id }
+        AlertDialog(
+            onDismissRequest = { deleteAssignmentTarget = null },
+            title = { Text("Delete Assignment?") },
+            text = {
+                Text(
+                    if (linkedCount > 0) {
+                        "Delete \"${asg.title}\" midway? $linkedCount student submission(s) already uploaded for this assignment will also be permanently removed."
+                    } else {
+                        "Delete \"${asg.title}\"? Students will no longer see or be able to upload work for this assignment."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAssignment(asg)
+                        deleteAssignmentTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError),
+                    modifier = Modifier.testTag("confirm_delete_assignment_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteAssignmentTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -541,7 +582,9 @@ private fun StudyMaterialCard(
 private fun AssignmentCard(
     assignment: Assignment,
     mySubmission: Submission?,
-    onUploadTask: () -> Unit
+    isAdmin: Boolean,
+    onUploadTask: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val submitted = mySubmission != null
     val graded = mySubmission?.statusEnum == SubmissionStatus.GRADED
@@ -561,24 +604,41 @@ private fun AssignmentCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TrackBadge(trackRaw = assignment.track)
-                when {
-                    graded -> StatusPill(
-                        text = "${mySubmission?.marksObtained}/${assignment.maxMarks}",
-                        containerColor = MissionEmeraldContainer,
-                        contentColor = MissionEmeraldDark,
-                        icon = Icons.Rounded.Grade
-                    )
-                    submitted -> StatusPill(
-                        text = "Submitted",
-                        containerColor = RoyalNavyContainer,
-                        contentColor = RoyalNavyDark,
-                        icon = Icons.Rounded.CheckCircle
-                    )
-                    else -> StatusPill(
-                        text = "${assignment.maxMarks} marks",
-                        containerColor = CrestGoldContainer,
-                        contentColor = Color(0xFF5A3E00)
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    when {
+                        graded -> StatusPill(
+                            text = "${mySubmission?.marksObtained}/${assignment.maxMarks}",
+                            containerColor = MissionEmeraldContainer,
+                            contentColor = MissionEmeraldDark,
+                            icon = Icons.Rounded.Grade
+                        )
+                        submitted -> StatusPill(
+                            text = "Submitted",
+                            containerColor = RoyalNavyContainer,
+                            contentColor = RoyalNavyDark,
+                            icon = Icons.Rounded.CheckCircle
+                        )
+                        else -> StatusPill(
+                            text = "${assignment.maxMarks} marks",
+                            containerColor = CrestGoldContainer,
+                            contentColor = Color(0xFF5A3E00)
+                        )
+                    }
+                    if (isAdmin) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_assignment_${assignment.id}")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete assignment",
+                                tint = StatusError
+                            )
+                        }
+                    }
                 }
             }
             Text(

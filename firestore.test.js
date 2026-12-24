@@ -359,6 +359,23 @@ test("Materials, assignments, submissions, and grading parity", async () => {
       updatedAt: pastDate(100),
     })
   );
+
+  // Student and Teacher cannot delete assignments; Admin can delete assignment and graded submission midway
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("staff").doc(TEACHER_UID).set({
+      userId: TEACHER_UID,
+      role: "TEACHER",
+      assignedBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  const teacher = testEnv.authenticatedContext(TEACHER_UID).firestore();
+  await assertFails(alice.collection("assignments").doc("asg_1").delete());
+  await assertFails(teacher.collection("assignments").doc("asg_1").delete());
+  await assertFails(alice.collection("submissions").doc("sub_asg_1_alice").delete());
+  await assertSucceeds(adminDb().collection("submissions").doc("sub_asg_1_alice").delete());
+  await assertSucceeds(adminDb().collection("assignments").doc("asg_1").delete());
 });
 
 test("Attendance, fees, and certificates enforce ownership and admin verification", async () => {
@@ -613,4 +630,487 @@ test("Profile photo, material file chunks, and payment screenshot rules", async 
     })
   );
 });
+
+test("Admin can create student IDs without email and manage/suspend/delete IDs", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const now = pastDate();
+  const offlineId = "stu_1734960000000_ab12cd";
+
+  // Non-admin student cannot create another student's profile
+  await assertFails(
+    alice.collection("users").doc(offlineId).set({
+      userId: offlineId,
+      uniqueId: "NYC-2026-AB12",
+      displayName: "Ravi Kumar",
+      email: "",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "DCA",
+      batch: "Morning 8 AM",
+      idStatus: "ACTIVE",
+      createdByAdmin: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student self-signup cannot bypass email requirement or mark createdByAdmin/SUSPENDED
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uniqueId: "NYC-2026-1002",
+      displayName: "Alice Mondal",
+      email: "",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "DCA",
+      batch: "Morning 8 AM",
+      idStatus: "ACTIVE",
+      createdByAdmin: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uniqueId: "NYC-2026-1002",
+      displayName: "Alice Mondal",
+      email: "alice@example.com",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "DCA",
+      batch: "Morning 8 AM",
+      idStatus: "SUSPENDED",
+      createdByAdmin: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin creates student ID with no email
+  await assertSucceeds(
+    adminDb().collection("users").doc(offlineId).set({
+      userId: offlineId,
+      uniqueId: "NYC-2026-AB12",
+      displayName: "Ravi Kumar",
+      email: "",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "ADCA Diploma",
+      batch: "Morning 8 AM",
+      phone: "9876500000",
+      guardianName: "S. Kumar",
+      photoLocalUri: "",
+      photoBase64: "",
+      idStatus: "ACTIVE",
+      createdByAdmin: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin updates student's uniqueId, status (SUSPENDED), email, and photo
+  await assertSucceeds(
+    adminDb().collection("users").doc(offlineId).update({
+      uniqueId: "CCH-2026-ZZ99",
+      track: "COACHING",
+      idStatus: "SUSPENDED",
+      email: "ravi.parent@example.com",
+      photoBase64: "c3R1ZGVudF9waG90bw==",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin cannot delete fails for non-admin student; succeeds for admin
+  await assertFails(alice.collection("users").doc(offlineId).delete());
+  await assertSucceeds(adminDb().collection("users").doc(offlineId).delete());
+});
+
+test("Dual enrollment (BOTH track) is permitted for students and admin while invalid tracks fail", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const now = pastDate();
+  const dualOfflineId = "stu_1734960000001_both01";
+
+  // Invalid track is rejected on student self-signup
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uniqueId: "NYB-2026-BAD1",
+      displayName: "Alice Mondal",
+      email: "alice@example.com",
+      role: "STUDENT",
+      track: "INVALID",
+      courseOrClass: "ADCA + Class 10",
+      batch: "Morning 8 AM",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student self-signup with BOTH track succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uniqueId: "NYB-2026-1001",
+      displayName: "Alice Mondal",
+      email: "alice@example.com",
+      role: "STUDENT",
+      track: "BOTH",
+      courseOrClass: "ADCA + Class 10",
+      batch: "Morning 8 AM",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student cannot update track to an invalid value
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      track: "UNKNOWN",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Student can switch track between COMPUTER and BOTH
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      track: "COMPUTER",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      track: "BOTH",
+      courseOrClass: "ADCA + Class 10",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Admin creates student ID without email with BOTH track
+  await assertSucceeds(
+    adminDb().collection("users").doc(dualOfflineId).set({
+      userId: dualOfflineId,
+      uniqueId: "NYB-2026-2002",
+      displayName: "Suman Das",
+      email: "",
+      role: "STUDENT",
+      track: "BOTH",
+      courseOrClass: "DCA + Class 12",
+      batch: "Evening 5 PM",
+      idStatus: "ACTIVE",
+      createdByAdmin: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin cannot update track to an invalid value
+  await assertFails(
+    adminDb().collection("users").doc(dualOfflineId).update({
+      track: "INVALID",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Admin updates student track from COACHING back to BOTH
+  await assertSucceeds(
+    adminDb().collection("users").doc(dualOfflineId).update({
+      track: "COACHING",
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertSucceeds(
+    adminDb().collection("users").doc(dualOfflineId).update({
+      track: "BOTH",
+      courseOrClass: "ADCA + Class 12",
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Admin can publish materials targeted to BOTH
+  await assertSucceeds(
+    adminDb().collection("materials").doc("mat_both_1").set({
+      title: "Combined Orientation Guide",
+      subject: "Orientation",
+      track: "BOTH",
+      courseOrClass: "All Courses & Classes",
+      description: "Guide for dual-enrolled students",
+      contentBody: "Schedule for computer and coaching batches.",
+      fileName: "orientation.txt",
+      authorUid: ADMIN_UID,
+      authorName: "Director",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Coaching chat: restricts access to Coaching/Both students & staff, validates images & role, enforces moderation", async () => {
+  const now = pastDate();
+  const compStudentUid = "student_comp_only";
+  const coachStudentUid = "student_coach";
+  const bothStudentUid = "student_both";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(compStudentUid).set({
+      userId: compStudentUid,
+      uniqueId: "NYC-2026-C001",
+      displayName: "Comp Only",
+      email: "comp@example.com",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "ADCA",
+      batch: "Morning 8 AM",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(coachStudentUid).set({
+      userId: coachStudentUid,
+      uniqueId: "CCH-2026-H001",
+      displayName: "Coach Student",
+      email: "coach@example.com",
+      role: "STUDENT",
+      track: "COACHING",
+      courseOrClass: "Class 10",
+      batch: "Evening 5 PM",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(bothStudentUid).set({
+      userId: bothStudentUid,
+      uniqueId: "NYB-2026-B001",
+      displayName: "Dual Student",
+      email: "dual@example.com",
+      role: "STUDENT",
+      track: "BOTH",
+      courseOrClass: "DCA + Class 12",
+      batch: "Evening 5 PM",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff").doc(TEACHER_UID).set({
+      userId: TEACHER_UID,
+      role: "TEACHER",
+      assignedBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const compStudent = testEnv.authenticatedContext(compStudentUid).firestore();
+  const coachStudent = testEnv.authenticatedContext(coachStudentUid).firestore();
+  const bothStudent = testEnv.authenticatedContext(bothStudentUid).firestore();
+  const teacher = testEnv.authenticatedContext(TEACHER_UID).firestore();
+
+  // Unauthenticated and Computer-only students are denied
+  await assertFails(unauth.collection("coachingMessages").get());
+  await assertFails(compStudent.collection("coachingMessages").get());
+  await assertFails(
+    compStudent.collection("coachingMessages").doc("msg_comp").set({
+      roomId: "coaching",
+      senderUid: compStudentUid,
+      senderName: "Comp Only",
+      senderUniqueId: "NYC-2026-C001",
+      senderRole: "STUDENT",
+      text: "Hello from computer track!",
+      createdAt: now,
+    })
+  );
+
+  // Coaching student cannot spoof ADMIN or TEACHER role
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_spoof").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "ADMIN",
+      text: "Fake admin notice",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_spoof_t").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "TEACHER",
+      text: "Fake teacher notice",
+      createdAt: now,
+    })
+  );
+
+  // Empty message (neither text nor image) rejected
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_empty").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "STUDENT",
+      createdAt: now,
+    })
+  );
+
+  // Oversized imageBase64 rejected (> 450000 chars)
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_big_img").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "STUDENT",
+      imageBase64: "A".repeat(450001),
+      imageFileName: "huge.jpg",
+      imageMimeType: "image/jpeg",
+      createdAt: now,
+    })
+  );
+
+  // Coaching student sends text message -> succeeds
+  await assertSucceeds(
+    coachStudent.collection("coachingMessages").doc("msg_1").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "STUDENT",
+      senderCourse: "Class 10",
+      text: "Sir, please explain question 5 from Trigonometry.",
+      createdAt: now,
+    })
+  );
+
+  // Dual-enrolled student sends image-only message -> succeeds
+  await assertSucceeds(
+    bothStudent.collection("coachingMessages").doc("msg_2").set({
+      roomId: "coaching",
+      senderUid: bothStudentUid,
+      senderName: "Dual Student",
+      senderUniqueId: "NYB-2026-B001",
+      senderRole: "STUDENT",
+      senderCourse: "DCA + Class 12",
+      imageBase64: "aW1hZ2VfZGF0YQ==",
+      imageFileName: "whiteboard.jpg",
+      imageMimeType: "image/jpeg",
+      createdAt: now,
+    })
+  );
+
+  // Teacher and Admin can list messages and send text + image messages with staff role
+  await assertSucceeds(teacher.collection("coachingMessages").get());
+  await assertSucceeds(
+    teacher.collection("coachingMessages").doc("msg_3").set({
+      roomId: "coaching",
+      senderUid: TEACHER_UID,
+      senderName: "Rahim Sir",
+      senderUniqueId: "TCH-2026-T001",
+      senderRole: "TEACHER",
+      text: "Here is the solution steps!",
+      imageBase64: "c29sdXRpb25fZGF0YQ==",
+      imageFileName: "solution.jpg",
+      imageMimeType: "image/jpeg",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(adminDb().collection("coachingMessages").get());
+  await assertSucceeds(
+    adminDb().collection("coachingMessages").doc("msg_4").set({
+      roomId: "coaching",
+      senderUid: ADMIN_UID,
+      senderName: "Director Minhaj",
+      senderUniqueId: "ADM-2026-0001",
+      senderRole: "ADMIN",
+      text: "Tomorrow's test starts at 4 PM sharp.",
+      createdAt: now,
+    })
+  );
+
+  // Updates are disallowed (immutable chat log)
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_1").update({
+      text: "Edited message",
+    })
+  );
+  await assertFails(
+    adminDb().collection("coachingMessages").doc("msg_1").update({
+      text: "Edited by admin",
+    })
+  );
+
+  // Dual student cannot delete Coaching student's message
+  await assertFails(bothStudent.collection("coachingMessages").doc("msg_1").delete());
+
+  // Student cannot spoof an official ANNOUNCEMENT card in chat
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_fake_ann").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Student",
+      senderUniqueId: "CCH-2026-H001",
+      senderRole: "STUDENT",
+      text: "Holiday tomorrow!",
+      messageType: "ANNOUNCEMENT",
+      announcementTitle: "Fake Holiday",
+      announcementPriority: "URGENT",
+      announcementCategory: "HOLIDAY",
+      createdAt: now,
+    })
+  );
+
+  // Invalid messageType rejected even for admin
+  await assertFails(
+    adminDb().collection("coachingMessages").doc("msg_bad_type").set({
+      roomId: "coaching",
+      senderUid: ADMIN_UID,
+      senderName: "Director Minhaj",
+      senderUniqueId: "ADM-2026-0001",
+      senderRole: "ADMIN",
+      text: "Invalid type",
+      messageType: "SYSTEM",
+      createdAt: now,
+    })
+  );
+
+  // Admin and Teacher can post official ANNOUNCEMENT cards into Chat
+  await assertSucceeds(
+    adminDb().collection("coachingMessages").doc("msg_ann_admin").set({
+      roomId: "coaching",
+      senderUid: ADMIN_UID,
+      senderName: "Director Minhaj",
+      senderUniqueId: "ADM-2026-0001",
+      senderRole: "ADMIN",
+      text: "Classes will remain closed on Friday for annual event.",
+      messageType: "ANNOUNCEMENT",
+      announcementTitle: "Annual Event Holiday",
+      announcementPriority: "URGENT",
+      announcementCategory: "HOLIDAY",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacher.collection("coachingMessages").doc("msg_ann_teacher").set({
+      roomId: "coaching",
+      senderUid: TEACHER_UID,
+      senderName: "Rahim Sir",
+      senderUniqueId: "TCH-2026-T001",
+      senderRole: "TEACHER",
+      text: "Bring your geometry boxes for Monday's mock test.",
+      messageType: "ANNOUNCEMENT",
+      announcementTitle: "Mock Test Reminder",
+      announcementPriority: "NORMAL",
+      announcementCategory: "EXAM",
+      createdAt: now,
+    })
+  );
+
+  // Author can delete own message, and Admin can delete any message
+  await assertSucceeds(coachStudent.collection("coachingMessages").doc("msg_1").delete());
+  await assertSucceeds(adminDb().collection("coachingMessages").doc("msg_2").delete());
+});
+
 

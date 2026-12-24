@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
@@ -51,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -136,8 +138,11 @@ fun CampusScreen(
         body: String,
         category: AnnouncementCategory,
         track: TrackFilter,
-        priority: AnnouncementPriority
+        priority: AnnouncementPriority,
+        shareToChat: Boolean
     ) -> Unit,
+    notificationsEnabled: Boolean = true,
+    onRequestNotifications: () -> Unit = {},
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -422,6 +427,50 @@ fun CampusScreen(
                         item {
                             TrackFilterBar(selected = selectedTrackFilter, onSelected = onSelectTrackFilter)
                         }
+                        if (!notificationsEnabled) {
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = RoyalNavyContainer.copy(alpha = 0.7f)),
+                                    border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.25f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = RoyalNavy,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Enable phone alerts",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = RoyalNavyDark,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "Receive instant notifications for new Admin notices.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = onRequestNotifications,
+                                            modifier = Modifier.testTag("enable_notifications_button")
+                                        ) {
+                                            Text("Allow")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (filteredNotices.isEmpty()) {
                             item {
                                 EmptyStateCard(
@@ -478,8 +527,8 @@ fun CampusScreen(
     if (showNoticeDialog) {
         PostAnnouncementDialog(
             onDismiss = { showNoticeDialog = false },
-            onPost = { title, body, category, track, priority ->
-                onPostAnnouncement(title, body, category, track, priority)
+            onPost = { title, body, category, track, priority, shareToChat ->
+                onPostAnnouncement(title, body, category, track, priority, shareToChat)
                 showNoticeDialog = false
             }
         )
@@ -898,59 +947,163 @@ private fun PayTuitionFeeDialog(
 }
 
 @Composable
-private fun PostAnnouncementDialog(
+fun PostAnnouncementDialog(
     onDismiss: () -> Unit,
-    onPost: (String, String, AnnouncementCategory, TrackFilter, AnnouncementPriority) -> Unit
+    onPost: (
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority,
+        shareToChat: Boolean
+    ) -> Unit,
+    defaultShareToChat: Boolean = true
 ) {
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var track by remember { mutableStateOf(TrackFilter.ALL) }
     var category by remember { mutableStateOf(AnnouncementCategory.GENERAL) }
     var priority by remember { mutableStateOf(AnnouncementPriority.NORMAL) }
+    var shareToChat by remember { mutableStateOf(defaultShareToChat) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Campaign, contentDescription = null, tint = RoyalNavy) },
         title = { Text("Post Announcement") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 TrackFilterBar(selected = track, onSelected = { track = it })
-                OutlinedTextField(title, { title = it }, label = { Text("Headline *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(body, { body = it }, label = { Text("Message Details *") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 140) title = it },
+                    label = { Text("Headline *") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("announcement_title_input")
+                )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= 2000) body = it },
+                    label = { Text("Message Details *") },
+                    minLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("announcement_body_input")
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnnouncementPriority.entries.forEach { p ->
                         if (priority == p) {
-                            Button(onClick = { priority = p }, modifier = Modifier.weight(1f)) { Text(p.label) }
+                            Button(
+                                onClick = { priority = p },
+                                colors = if (p == AnnouncementPriority.URGENT) ButtonDefaults.buttonColors(containerColor = StatusError) else ButtonDefaults.buttonColors(),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(p.label) }
                         } else {
                             OutlinedButton(onClick = { priority = p }, modifier = Modifier.weight(1f)) { Text(p.label) }
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(AnnouncementCategory.GENERAL, AnnouncementCategory.EXAM, AnnouncementCategory.HOLIDAY).forEach { c ->
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { category = c },
-                            color = if (category == c) RoyalNavyContainer else MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                Text(c.label, style = MaterialTheme.typography.labelSmall)
-                            }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(AnnouncementCategory.GENERAL, AnnouncementCategory.EXAM, AnnouncementCategory.HOLIDAY).forEach { c ->
+                            CategoryChipOption(
+                                label = c.label,
+                                selected = category == c,
+                                onClick = { category = c },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(AnnouncementCategory.FEE, AnnouncementCategory.BATCH).forEach { c ->
+                            CategoryChipOption(
+                                label = c.label,
+                                selected = category == c,
+                                onClick = { category = c },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SaffronAmberContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Also post in Chat Section",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Sends phone alerts & a notice card in Chat",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = shareToChat,
+                            onCheckedChange = { shareToChat = it },
+                            modifier = Modifier.testTag("announcement_share_chat_switch")
+                        )
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onPost(title, body, category, track, priority) },
-                enabled = title.trim().length >= 2 && body.trim().length >= 2
-            ) { Text("Post Notice") }
+                onClick = { onPost(title, body, category, track, priority, shareToChat) },
+                enabled = title.trim().length >= 2 && body.trim().length >= 2,
+                modifier = Modifier.testTag("announcement_submit_button")
+            ) { Text("Send Notice") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+@Composable
+private fun CategoryChipOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) RoyalNavyContainer else MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) RoyalNavy.copy(alpha = 0.4f) else Color.Transparent
+        )
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) RoyalNavyDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
 }

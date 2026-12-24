@@ -328,7 +328,7 @@ fun DocumentsAndCardsScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (profile.trackEnum != CenterTrack.COMPUTER) {
+                    if (!profile.trackEnum.includesComputer) {
                         item {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -517,8 +517,11 @@ private fun DigitalIdCardPreview(
     profile: UserProfile,
     photoPath: String?
 ) {
-    val isComputer = profile.trackEnum == CenterTrack.COMPUTER
-    val accent = if (isComputer) MissionEmerald else SaffronAmber
+    val accent = when (profile.trackEnum) {
+        CenterTrack.COMPUTER -> MissionEmerald
+        CenterTrack.COACHING -> SaffronAmber
+        CenterTrack.BOTH -> RoyalNavy
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),

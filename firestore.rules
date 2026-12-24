@@ -55,6 +55,13 @@ service cloud.firestore {
         || (isSignedIn() && exists(/databases/$(database)/documents/staff/$(request.auth.uid)));
     }
 
+    function hasCoachingAccess() {
+      return isStaff()
+        || (isSignedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.track in ['COACHING', 'BOTH']);
+    }
+
     // --- ENTITY VALIDATION BLUEPRINTS ---
 
     function isValidRole(role) {
@@ -62,18 +69,18 @@ service cloud.firestore {
     }
 
     function isValidTrack(track) {
-      return track in ['COMPUTER', 'COACHING'];
+      return track in ['COMPUTER', 'COACHING', 'BOTH'];
     }
 
     function isValidTrackOrAll(track) {
-      return track in ['COMPUTER', 'COACHING', 'ALL'];
+      return track in ['COMPUTER', 'COACHING', 'BOTH', 'ALL'];
     }
 
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.uniqueId is string && data.uniqueId.size() >= 4 && data.uniqueId.size() <= 40
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160))
         && isValidRole(data.role)
         && isValidTrack(data.track)
         && data.courseOrClass is string && data.courseOrClass.size() >= 1 && data.courseOrClass.size() <= 80
@@ -82,6 +89,8 @@ service cloud.firestore {
         && (!('guardianName' in data) || data.guardianName == null || (data.guardianName is string && data.guardianName.size() <= 100))
         && (!('photoLocalUri' in data) || data.photoLocalUri == null || (data.photoLocalUri is string && data.photoLocalUri.size() <= 500))
         && (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 140000))
+        && (!('idStatus' in data) || data.idStatus == null || data.idStatus in ['ACTIVE', 'SUSPENDED'])
+        && (!('createdByAdmin' in data) || data.createdByAdmin is bool)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -238,6 +247,27 @@ service cloud.firestore {
         && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidChatMessage(data) {
+      let hasText = ('text' in data) && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000;
+      let hasImage = ('imageBase64' in data) && data.imageBase64 is string && data.imageBase64.size() >= 1 && data.imageBase64.size() <= 450000;
+      return data.roomId == 'coaching'
+        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100
+        && data.senderUniqueId is string && data.senderUniqueId.size() >= 4 && data.senderUniqueId.size() <= 40
+        && isValidRole(data.senderRole)
+        && (!('senderCourse' in data) || data.senderCourse == null || (data.senderCourse is string && data.senderCourse.size() <= 80))
+        && (!('text' in data) || data.text == null || (data.text is string && data.text.size() <= 2000))
+        && (!('imageBase64' in data) || data.imageBase64 == null || (data.imageBase64 is string && data.imageBase64.size() <= 450000))
+        && (!('imageFileName' in data) || data.imageFileName == null || (data.imageFileName is string && data.imageFileName.size() <= 180))
+        && (!('imageMimeType' in data) || data.imageMimeType == null || (data.imageMimeType is string && data.imageMimeType.size() <= 100))
+        && (!('messageType' in data) || data.messageType == null || data.messageType in ['CHAT', 'ANNOUNCEMENT'])
+        && (!('announcementTitle' in data) || data.announcementTitle == null || (data.announcementTitle is string && data.announcementTitle.size() <= 140))
+        && (!('announcementPriority' in data) || data.announcementPriority == null || data.announcementPriority in ['NORMAL', 'URGENT'])
+        && (!('announcementCategory' in data) || data.announcementCategory == null || data.announcementCategory in ['GENERAL', 'EXAM', 'HOLIDAY', 'FEE', 'BATCH'])
+        && (hasText || hasImage)
+        && isValidTimestamp(data.createdAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. User Profiles (PII-isolated: owner or staff only)
@@ -246,15 +276,28 @@ service cloud.firestore {
       allow list: if isStaff();
 
       allow create: if isValidId(userId)
-        && isOwner(userId)
         && isValidUserProfile(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().keys().hasAll(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'createdAt', 'updatedAt'])
-        && (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isVerifiedAdminEmail()));
+        && incoming().keys().hasAll(['userId', 'uniqueId', 'displayName', 'role', 'track', 'courseOrClass', 'batch', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'uniqueId', 'displayName', 'email', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'idStatus', 'createdByAdmin', 'createdAt', 'updatedAt'])
+        && (
+          // Self-signup by authenticated user
+          (isOwner(userId)
+            && incoming().userId == request.auth.uid
+            && 'email' in incoming()
+            && incoming().email is string && incoming().email.size() >= 3
+            && (!('idStatus' in incoming()) || incoming().idStatus == 'ACTIVE')
+            && (!('createdByAdmin' in incoming()) || incoming().createdByAdmin == false)
+            && (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isVerifiedAdminEmail())))
+          ||
+          // Admin creates a new student profile & ID (email optional)
+          (isAdmin()
+            && incoming().userId == userId
+            && incoming().role == 'STUDENT'
+            && (!('createdByAdmin' in incoming()) || incoming().createdByAdmin == true))
+        );
 
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        // Owner can edit personal details only; cannot escalate role or change uniqueId/userId/email/createdAt
+        // Owner can edit personal details only; cannot escalate role or change uniqueId/userId/email/idStatus/createdByAdmin/createdAt
         (isOwner(userId)
           && incoming().userId == existing().userId
           && incoming().uniqueId == existing().uniqueId
@@ -263,13 +306,11 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'updatedAt']))
         ||
-        // Admin can manage roles, track, course/batch
+        // Admin can manage student IDs, roles, track, course/batch, photo, email, and active/suspended status
         (isAdmin()
           && incoming().userId == existing().userId
-          && incoming().uniqueId == existing().uniqueId
-          && incoming().email == existing().email
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'uniqueId', 'role', 'track', 'courseOrClass', 'batch', 'phone', 'guardianName', 'photoLocalUri', 'photoBase64', 'idStatus', 'updatedAt']))
       );
 
       allow delete: if isValidId(userId) && isAdmin();
@@ -385,7 +426,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'track', 'courseOrClass', 'instructions', 'dueDateText', 'maxMarks', 'updatedAt']);
 
-      allow delete: if isValidId(assignmentId) && isStaff();
+      allow delete: if isValidId(assignmentId) && isAdmin();
     }
 
     // 5. Assignment Submissions (owner-isolated reads/lists; staff reads/grades all)
@@ -524,6 +565,32 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['courseName', 'duration', 'grade', 'percentage', 'certificateNo', 'issueDate', 'track', 'updatedAt']);
 
       allow delete: if isValidId(certId) && isAdmin();
+    }
+
+    // 10. Coaching Center Group Chat (COACHING/BOTH students, Teachers, and Admin only)
+    match /coachingMessages/{messageId} {
+      allow get: if isValidId(messageId) && hasCoachingAccess();
+      allow list: if hasCoachingAccess();
+
+      allow create: if isValidId(messageId)
+        && hasCoachingAccess()
+        && isValidChatMessage(incoming())
+        && incoming().senderUid == request.auth.uid
+        && (
+          incoming().senderRole == 'STUDENT'
+          || (incoming().senderRole == 'TEACHER' && isStaff())
+          || (incoming().senderRole == 'ADMIN' && isAdmin())
+        )
+        && (
+          !('messageType' in incoming())
+          || incoming().messageType == 'CHAT'
+          || (incoming().messageType == 'ANNOUNCEMENT' && isStaff())
+        )
+        && incoming().keys().hasAll(['roomId', 'senderUid', 'senderName', 'senderUniqueId', 'senderRole', 'createdAt'])
+        && incoming().keys().hasOnly(['roomId', 'senderUid', 'senderName', 'senderUniqueId', 'senderRole', 'senderCourse', 'text', 'imageBase64', 'imageFileName', 'imageMimeType', 'messageType', 'announcementTitle', 'announcementPriority', 'announcementCategory', 'createdAt']);
+
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isSignedIn() && (isAdmin() || existing().senderUid == request.auth.uid);
     }
   }
 }

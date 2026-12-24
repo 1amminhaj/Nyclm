@@ -15,9 +15,11 @@ import com.example.model.AttendanceRecord
 import com.example.model.AttendanceStatus
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
+import com.example.model.ChatMessage
 import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
+import com.example.model.IdStatus
 import com.example.model.MaterialAttachment
 import com.example.model.PaymentMethod
 import com.example.model.StudentDocument
@@ -137,6 +139,23 @@ class PortalViewModel(
             if (isStaff) repository.observeAllUsers() else flowOf(emptyList())
         }.asUiStateFlow("Unable to load member roster.")
 
+    private val hasCoachingChatAccessFlow: Flow<Boolean> = profileState
+        .map { state ->
+            when (state) {
+                is UiState.Success -> {
+                    val p = state.data
+                    p != null && (p.roleEnum == UserRole.ADMIN || p.roleEnum == UserRole.TEACHER || p.trackEnum.includesCoaching)
+                }
+                else -> false
+            }
+        }
+        .distinctUntilChanged()
+
+    val coachingMessagesState: StateFlow<UiState<List<ChatMessage>>> =
+        hasCoachingChatAccessFlow.flatMapLatest { allowed ->
+            if (allowed) repository.observeCoachingMessages() else flowOf(emptyList())
+        }.asUiStateFlow("Unable to load coaching chat.")
+
     // Admin/Teacher selected student document inspection
     private val _inspectedStudentUid = MutableStateFlow<String?>(null)
     val inspectedDocumentsState: StateFlow<UiState<List<StudentDocument>>> =
@@ -209,6 +228,53 @@ class PortalViewModel(
         }
     }
 
+    fun createStudentByAdmin(
+        displayName: String,
+        uniqueId: String,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        email: String,
+        photo: EncodedImageResult?
+    ) {
+        runMutation("Student ID $uniqueId created!") {
+            repository.createStudentByAdmin(
+                displayName, uniqueId, track, courseOrClass, batch, phone, guardianName, email, photo
+            )
+        }
+    }
+
+    fun updateUserIdByAdmin(
+        target: UserProfile,
+        displayName: String,
+        uniqueId: String,
+        email: String,
+        role: UserRole,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        idStatus: IdStatus,
+        newPhoto: EncodedImageResult?,
+        removePhoto: Boolean
+    ) {
+        runMutation("Updated ID & details for ${displayName.trim()}.") {
+            repository.updateUserIdAndDetailsByAdmin(
+                target, displayName, uniqueId, email, role, track,
+                courseOrClass, batch, phone, guardianName, idStatus, newPhoto, removePhoto
+            )
+        }
+    }
+
+    fun deleteUserByAdmin(target: UserProfile) {
+        runMutation("Deleted student ID ${target.uniqueId}.") {
+            repository.deleteUserByAdmin(target.userId)
+        }
+    }
+
     fun uploadDocument(
         profile: UserProfile,
         docType: DocType,
@@ -275,6 +341,28 @@ class PortalViewModel(
         }
     }
 
+    fun deleteAssignment(assignment: Assignment) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.deleteAssignment(assignment.id)
+                    .onSuccess { removedSubs ->
+                        val msg = if (removedSubs > 0) {
+                            "Deleted \"${assignment.title}\" ($removedSubs submission(s) removed)."
+                        } else {
+                            "Deleted \"${assignment.title}\"."
+                        }
+                        _messages.tryEmit(msg)
+                    }
+                    .onFailure { err ->
+                        _messages.tryEmit(friendlyFirestoreMessage(err, err.localizedMessage ?: "Failed to delete assignment."))
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun submitAssignment(
         student: UserProfile,
         assignment: Assignment,
@@ -316,10 +404,14 @@ class PortalViewModel(
         body: String,
         category: AnnouncementCategory,
         track: TrackFilter,
-        priority: AnnouncementPriority
+        priority: AnnouncementPriority,
+        shareToChat: Boolean = true
     ) {
-        runMutation("Announcement posted!") {
-            repository.postAnnouncement(author, title, body, category, track, priority)
+        runMutation(
+            if (shareToChat) "Announcement sent to students & Chat!"
+            else "Announcement posted!"
+        ) {
+            repository.postAnnouncement(author, title, body, category, track, priority, shareToChat)
         }
     }
 
@@ -367,6 +459,24 @@ class PortalViewModel(
     ) {
         runMutation("Certificate issued to ${student.displayName}!") {
             repository.issueCertificate(student, courseName, duration, grade, percentage, issueDate)
+        }
+    }
+
+    suspend fun sendCoachingMessage(
+        sender: UserProfile,
+        text: String,
+        image: EncodedImageResult?
+    ): Result<Unit> {
+        val result = repository.sendCoachingMessage(sender, text, image)
+        result.onFailure { err ->
+            _messages.tryEmit(friendlyFirestoreMessage(err, err.localizedMessage ?: "Failed to send message."))
+        }
+        return result
+    }
+
+    fun deleteCoachingMessage(message: ChatMessage) {
+        runMutation("Message deleted.") {
+            repository.deleteCoachingMessage(message.id)
         }
     }
 }

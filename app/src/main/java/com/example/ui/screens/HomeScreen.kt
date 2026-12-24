@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.Badge
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
@@ -100,9 +102,13 @@ fun HomeScreen(
     onNavigateToDocs: () -> Unit,
     onNavigateToCampus: (Int) -> Unit,
     onNavigateToAdmin: () -> Unit,
+    coachingMessageCount: Int = 0,
+    latestCoachingPreview: String = "",
+    onNavigateToChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    val hasCoachingChat = isStaff || profile.trackEnum.includesCoaching
 
     val myAttendance = if (isStaff) attendance else attendance.filter { it.studentUid == profile.userId }
     val presentCount = myAttendance.count { it.statusEnum == AttendanceStatus.PRESENT || it.statusEnum == AttendanceStatus.LATE }
@@ -239,6 +245,92 @@ fun HomeScreen(
                         .weight(1f)
                         .testTag("home_coaching_section_card")
                 )
+            }
+        }
+
+        // Coaching Center Group Chat Banner (Coaching/Both students, Teachers, Admin)
+        if (hasCoachingChat) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onNavigateToChat() }
+                        .testTag("home_coaching_chat_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.25.dp, SaffronAmber.copy(alpha = 0.55f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        SaffronAmberContainer.copy(alpha = 0.55f),
+                                        MaterialTheme.colorScheme.surface
+                                    )
+                                )
+                            )
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SaffronAmber),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Forum,
+                                contentDescription = "Open Coaching Group Chat",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Coaching Group Chat",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (coachingMessageCount > 0) {
+                                    StatusPill(
+                                        text = "$coachingMessageCount",
+                                        containerColor = SaffronAmber,
+                                        contentColor = Color.White
+                                    )
+                                }
+                            }
+                            Text(
+                                text = latestCoachingPreview.ifBlank { "Chat with students & Admin • Share photos" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Open chat",
+                            tint = SaffronAmberDark,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
 

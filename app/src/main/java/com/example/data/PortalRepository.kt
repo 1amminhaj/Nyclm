@@ -12,10 +12,12 @@ import com.example.model.AttendanceStatus
 import com.example.model.BOOTSTRAPPED_ADMIN_EMAIL
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
+import com.example.model.ChatMessage
 import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
+import com.example.model.IdStatus
 import com.example.model.MaterialAttachment
 import com.example.model.MaterialAttachmentChunk
 import com.example.model.PaymentMethod
@@ -27,6 +29,7 @@ import com.example.model.TrackFilter
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.generateCertificateNumber
+import com.example.model.generateOfflineStudentDocId
 import com.example.model.generateReceiptNumber
 import com.example.model.generateUniqueInstituteId
 import com.example.model.maskSensitiveNumber
@@ -269,6 +272,192 @@ class PortalRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createStudentByAdmin(
+        displayName: String,
+        uniqueId: String,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        email: String,
+        photo: EncodedImageResult?
+    ): Result<UserProfile> {
+        var docPath = "users/unknown"
+        return try {
+            requireUserId()
+            val cleanName = displayName.trim().take(100)
+            val cleanUniqueId = uniqueId.trim().uppercase().take(40)
+            val cleanCourse = courseOrClass.trim().take(80)
+            val cleanBatch = batch.trim().take(60)
+            val cleanPhone = phone.trim().take(24)
+            val cleanGuardian = guardianName.trim().take(100)
+            val cleanEmail = email.trim().take(160)
+
+            require(cleanName.length >= 2) { "Student name must be at least 2 characters." }
+            require(cleanUniqueId.length >= 4) { "Student ID must be at least 4 characters." }
+            require(cleanCourse.isNotEmpty()) { "Please enter a course or class." }
+            require(cleanBatch.isNotEmpty()) { "Please enter a batch timing." }
+
+            val docId = generateOfflineStudentDocId()
+            val docRef = db.collection("users").document(docId)
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to docId,
+                "uniqueId" to cleanUniqueId,
+                "displayName" to cleanName,
+                "email" to cleanEmail,
+                "role" to UserRole.STUDENT.name,
+                "track" to track.name,
+                "courseOrClass" to cleanCourse,
+                "batch" to cleanBatch,
+                "phone" to cleanPhone,
+                "guardianName" to cleanGuardian,
+                "photoLocalUri" to (photo?.localPath?.take(500) ?: ""),
+                "photoBase64" to (photo?.base64 ?: ""),
+                "idStatus" to IdStatus.ACTIVE.name,
+                "createdByAdmin" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+
+            Result.success(
+                UserProfile(
+                    id = docId,
+                    userId = docId,
+                    uniqueId = cleanUniqueId,
+                    displayName = cleanName,
+                    email = cleanEmail,
+                    role = UserRole.STUDENT.name,
+                    track = track.name,
+                    courseOrClass = cleanCourse,
+                    batch = cleanBatch,
+                    phone = cleanPhone,
+                    guardianName = cleanGuardian,
+                    photoLocalUri = photo?.localPath?.take(500) ?: "",
+                    photoBase64 = photo?.base64 ?: "",
+                    idStatus = IdStatus.ACTIVE.name,
+                    createdByAdmin = true
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserIdAndDetailsByAdmin(
+        target: UserProfile,
+        displayName: String,
+        uniqueId: String,
+        email: String,
+        role: UserRole,
+        track: CenterTrack,
+        courseOrClass: String,
+        batch: String,
+        phone: String,
+        guardianName: String,
+        idStatus: IdStatus,
+        newPhoto: EncodedImageResult?,
+        removePhoto: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${target.userId}"
+        return try {
+            val adminUid = requireUserId()
+            require(target.userId.isNotBlank()) { "Target student ID is required." }
+
+            val cleanName = displayName.trim().take(100)
+            val cleanUniqueId = uniqueId.trim().uppercase().take(40)
+            val cleanCourse = courseOrClass.trim().ifBlank { "General" }.take(80)
+            val cleanBatch = batch.trim().ifBlank { "Regular" }.take(60)
+            val cleanPhone = phone.trim().take(24)
+            val cleanGuardian = guardianName.trim().take(100)
+            val cleanEmail = email.trim().take(160)
+
+            require(cleanName.length >= 2) { "Full name must be at least 2 characters." }
+            require(cleanUniqueId.length >= 4) { "Unique ID must be at least 4 characters." }
+
+            val safeRole = if (target.createdByAdmin) UserRole.STUDENT else role
+            val writeBatch = db.batch()
+            val userRef = db.collection("users").document(target.userId)
+            docPath = userRef.path
+
+            val updates = mutableMapOf<String, Any>(
+                "displayName" to cleanName,
+                "uniqueId" to cleanUniqueId,
+                "email" to cleanEmail,
+                "role" to safeRole.name,
+                "track" to track.name,
+                "courseOrClass" to cleanCourse,
+                "batch" to cleanBatch,
+                "phone" to cleanPhone,
+                "guardianName" to cleanGuardian,
+                "idStatus" to idStatus.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            when {
+                newPhoto != null -> {
+                    updates["photoLocalUri"] = newPhoto.localPath.take(500)
+                    updates["photoBase64"] = newPhoto.base64
+                }
+                removePhoto -> {
+                    updates["photoLocalUri"] = ""
+                    updates["photoBase64"] = ""
+                }
+            }
+            writeBatch.update(userRef, updates)
+
+            if (!target.createdByAdmin) {
+                val staffRef = db.collection("staff").document(target.userId)
+                if (safeRole == UserRole.TEACHER || safeRole == UserRole.ADMIN) {
+                    writeBatch.set(
+                        staffRef,
+                        mapOf(
+                            "userId" to target.userId,
+                            "role" to safeRole.name,
+                            "assignedBy" to adminUid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    writeBatch.delete(staffRef)
+                }
+            }
+
+            writeBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserByAdmin(targetUid: String): Result<Unit> {
+        val docPath = "users/$targetUid"
+        return try {
+            val adminUid = requireUserId()
+            require(targetUid.isNotBlank()) { "Target ID is required." }
+            require(targetUid != adminUid) { "You cannot delete your own active Admin profile." }
+            val writeBatch = db.batch()
+            writeBatch.delete(db.collection("users").document(targetUid))
+            writeBatch.delete(db.collection("staff").document(targetUid))
+            writeBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -568,6 +757,33 @@ class PortalRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteAssignment(assignmentId: String): Result<Int> {
+        val docPath = "assignments/$assignmentId"
+        return try {
+            requireUserId()
+            require(assignmentId.isNotBlank()) { "Assignment ID is required." }
+
+            val linkedSubs = db.collection("submissions")
+                .whereEqualTo("assignmentId", assignmentId)
+                .get()
+                .await()
+                .documents
+
+            val allRefs = linkedSubs.map { it.reference } + db.collection("assignments").document(assignmentId)
+            allRefs.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+            }
+            Result.success(linkedSubs.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     fun observeSubmissions(isStaff: Boolean): Flow<List<Submission>> = flow {
         val uid = requireUserId()
         val query = if (isStaff) {
@@ -759,7 +975,8 @@ class PortalRepository(private val db: FirebaseFirestore) {
         body: String,
         category: AnnouncementCategory,
         track: TrackFilter,
-        priority: AnnouncementPriority
+        priority: AnnouncementPriority,
+        shareToChat: Boolean = true
     ): Result<Unit> {
         var docPath = "announcements"
         return try {
@@ -768,9 +985,10 @@ class PortalRepository(private val db: FirebaseFirestore) {
             docPath = ref.path
             val safeTitle = title.trim().take(140)
             require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+            val safeBody = body.trim().ifBlank { safeTitle }.take(2500)
             val payload = mapOf(
                 "title" to safeTitle,
-                "body" to body.trim().ifBlank { safeTitle }.take(2500),
+                "body" to safeBody,
                 "category" to category.name,
                 "track" to track.name,
                 "priority" to priority.name,
@@ -779,7 +997,28 @@ class PortalRepository(private val db: FirebaseFirestore) {
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            if (shareToChat) {
+                val batch = db.batch()
+                batch.set(ref, payload)
+                val chatRef = db.collection("coachingMessages").document()
+                val chatPayload = mapOf(
+                    "roomId" to "coaching",
+                    "senderUid" to uid,
+                    "senderName" to author.displayName.trim().ifBlank { "Admin" }.take(100),
+                    "senderUniqueId" to author.uniqueId.take(40),
+                    "senderRole" to author.roleEnum.name,
+                    "text" to safeBody.take(2000),
+                    "messageType" to "ANNOUNCEMENT",
+                    "announcementTitle" to safeTitle,
+                    "announcementPriority" to priority.name,
+                    "announcementCategory" to category.name,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(chatRef, chatPayload)
+                batch.commit().await()
+            } else {
+                ref.set(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -981,6 +1220,80 @@ class PortalRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- COACHING CENTER GROUP CHAT ---
+
+    fun observeCoachingMessages(): Flow<List<ChatMessage>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("coachingMessages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limitToLast(200)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .handleFlowErrors(OperationType.LIST, "coachingMessages", uid)
+        )
+    }
+
+    suspend fun sendCoachingMessage(
+        sender: UserProfile,
+        text: String,
+        image: EncodedImageResult? = null
+    ): Result<Unit> {
+        var docPath = "coachingMessages"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(2000)
+            require(cleanText.isNotEmpty() || image != null) {
+                "Type a message or pick an image to send."
+            }
+            val ref = db.collection("coachingMessages").document()
+            docPath = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "roomId" to "coaching",
+                "senderUid" to uid,
+                "senderName" to sender.displayName.trim().ifBlank { "Member" }.take(100),
+                "senderUniqueId" to sender.uniqueId.take(40),
+                "senderRole" to sender.roleEnum.name,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            sender.courseOrClass.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["senderCourse"] = it
+            }
+            if (cleanText.isNotEmpty()) {
+                payload["text"] = cleanText
+            }
+            if (image != null) {
+                payload["imageBase64"] = image.base64
+                payload["imageFileName"] = image.fileName.take(180)
+                payload["imageMimeType"] = image.mimeType.take(100)
+            }
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCoachingMessage(messageId: String): Result<Unit> {
+        val docPath = "coachingMessages/$messageId"
+        return try {
+            requireUserId()
+            require(messageId.isNotBlank()) { "Message ID is required." }
+            db.collection("coachingMessages").document(messageId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

@@ -50,9 +50,12 @@ import androidx.compose.ui.unit.dp
 import com.example.model.BOOTSTRAPPED_ADMIN_EMAIL
 import com.example.model.CenterTrack
 import com.example.ui.components.NyclmLogoEmblem
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.MissionEmerald
 import com.example.ui.theme.MissionEmeraldContainer
 import com.example.ui.theme.RoyalNavy
+import com.example.ui.theme.RoyalNavyContainer
+import com.example.ui.theme.RoyalNavyDark
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.SaffronAmberContainer
 
@@ -160,23 +163,32 @@ fun OnboardingScreen(
                 }
             } else {
                 Text(
-                    text = "Choose your center section to generate your Unique Institute ID.",
+                    text = "Choose your center section (tap one or both) to generate your Unique Institute ID.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Dual Section Selection Cards
+                val computerSelected = selectedTrack.includesComputer
+                val coachingSelected = selectedTrack.includesCoaching
+
+                // Dual Section Selection Cards (multi-select supported)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     TrackChoiceCard(
                         track = CenterTrack.COMPUTER,
-                        selected = selectedTrack == CenterTrack.COMPUTER,
+                        selected = computerSelected,
                         description = "DCA, ADCA, Tally, Typing, Python & Certificates",
                         onClick = {
-                            selectedTrack = CenterTrack.COMPUTER
-                            if (courseOrClass.startsWith("Class")) courseOrClass = "ADCA Diploma"
+                            if (computerSelected && !coachingSelected) return@TrackChoiceCard
+                            val next = CenterTrack.fromSelections(!computerSelected, coachingSelected)
+                            selectedTrack = next
+                            courseOrClass = when (next) {
+                                CenterTrack.COMPUTER -> if (courseOrClass.startsWith("Class") || courseOrClass.contains("+")) "ADCA Diploma" else courseOrClass
+                                CenterTrack.COACHING -> if (courseOrClass.contains("ADCA")) "Class 10 Batch" else courseOrClass
+                                CenterTrack.BOTH -> if (courseOrClass.isBlank() || courseOrClass == "ADCA Diploma" || courseOrClass == "Class 10 Batch") "ADCA + Class 10" else courseOrClass
+                            }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -184,15 +196,30 @@ fun OnboardingScreen(
                     )
                     TrackChoiceCard(
                         track = CenterTrack.COACHING,
-                        selected = selectedTrack == CenterTrack.COACHING,
+                        selected = coachingSelected,
                         description = "Academic Classes, Mock Tests & Coaching Notes",
                         onClick = {
-                            selectedTrack = CenterTrack.COACHING
-                            if (courseOrClass.contains("ADCA")) courseOrClass = "Class 10 Batch"
+                            if (coachingSelected && !computerSelected) return@TrackChoiceCard
+                            val next = CenterTrack.fromSelections(computerSelected, !coachingSelected)
+                            selectedTrack = next
+                            courseOrClass = when (next) {
+                                CenterTrack.COMPUTER -> if (courseOrClass.startsWith("Class") || courseOrClass.contains("+")) "ADCA Diploma" else courseOrClass
+                                CenterTrack.COACHING -> if (courseOrClass.contains("ADCA")) "Class 10 Batch" else courseOrClass
+                                CenterTrack.BOTH -> if (courseOrClass.isBlank() || courseOrClass == "ADCA Diploma" || courseOrClass == "Class 10 Batch") "ADCA + Class 10" else courseOrClass
+                            }
                         },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("select_track_coaching")
+                    )
+                }
+
+                if (selectedTrack == CenterTrack.BOTH) {
+                    StatusPill(
+                        text = "Both Selected: Computer & Coaching",
+                        containerColor = RoyalNavyContainer,
+                        contentColor = RoyalNavyDark,
+                        icon = Icons.Rounded.CheckCircle
                     )
                 }
             }
@@ -221,7 +248,13 @@ fun OnboardingScreen(
                             value = courseOrClass,
                             onValueChange = { courseOrClass = it },
                             label = {
-                                Text(if (selectedTrack == CenterTrack.COMPUTER) "Course Name (e.g., DCA / ADCA) *" else "Class / Exam Target *")
+                                Text(
+                                    when (selectedTrack) {
+                                        CenterTrack.COMPUTER -> "Course Name (e.g., DCA / ADCA) *"
+                                        CenterTrack.COACHING -> "Class / Exam Target *"
+                                        CenterTrack.BOTH -> "Course & Class (e.g., ADCA + Class 10) *"
+                                    }
+                                )
                             },
                             singleLine = true,
                             modifier = Modifier
