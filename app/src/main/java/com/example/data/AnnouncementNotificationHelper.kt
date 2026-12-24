@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -20,24 +23,31 @@ import com.example.model.UserRole
 
 object AnnouncementNotificationHelper {
 
-    const val CHANNEL_ID = "nyclm_announcements"
+    private const val TAG = "NyclmAlerts"
+    // New channel ID ensures a fresh HIGH-importance channel even if an older channel was muted
+    const val CHANNEL_ID = "nyclm_announcements_v2"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val TAB_NOTICES = "NOTICES"
 
-    private const val PREFS_NAME = "nyclm_announcement_alerts"
+    private const val PREFS_NAME = "nyclm_announcement_alerts_v2"
     private const val MAX_SEEN_IDS = 150
+    private const val RECENT_WINDOW_MS = 24L * 60L * 60L * 1000L
 
     fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val existing = manager.getNotificationChannel(CHANNEL_ID)
-        if (existing != null) return
+        if (existing != null && existing.importance >= NotificationManager.IMPORTANCE_HIGH) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "NYCLM Announcements",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Alerts when Admin posts exam notices, holidays, fees, or batch updates."
+            description = "Instant alerts when Admin posts exam notices, holidays, fees, or batch updates."
             enableVibration(true)
+            enableLights(true)
+            setShowBadge(true)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
     }
@@ -52,6 +62,24 @@ object AnnouncementNotificationHelper {
             true
         }
         return postGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    fun openNotificationSettings(context: Context) {
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to open notification settings", err)
+        }
     }
 
     private fun matchesProfile(profile: UserProfile, announcementTrack: String): Boolean {
@@ -75,45 +103,81 @@ object AnnouncementNotificationHelper {
         if (announcements.isEmpty()) return
         ensureChannel(context)
 
+        // Do NOT mark unseen announcements as seen until notification permission is granted!
+        if (!hasNotificationPermission(context)) return
+
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val initKey = "initialized_${profile.userId}"
         val seenKey = "seen_${profile.userId}"
         val initialized = prefs.getBoolean(initKey, false)
-        val seenIds = prefs.getStringSet(seenKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+        // Always copy out of getStringSet() so SharedPreferences reliably persists mutations
+        val seenIds = HashSet(prefs.getStringSet(seenKey, emptySet()) ?: emptySet())
+        val nowMs = System.currentTimeMillis()
 
-        if (!initialized) {
-            // Seed existing notices on first load so students are only alerted for newly posted ones
+        val candidates: List<Announcement> = if (!initialized) {
+            // On first run, silence old archive notices (>24h), but STILL notify for fresh notices posted today
+            val recent = announcements.filter { notice ->
+                notice.id.isNotBlank() &&
+                    notice.authorUid != profile.userId &&
+                    matchesProfile(profile, notice.track) &&
+                    ((notice.createdAt?.toDate()?.time ?: 0L) >= nowMs - RECENT_WINDOW_MS)
+            }
             announcements.mapNotNull { it.id.takeIf(String::isNotBlank) }.forEach { seenIds.add(it) }
+            val keepSet = HashSet(seenIds.take(MAX_SEEN_IDS))
             prefs.edit()
                 .putBoolean(initKey, true)
-                .putStringSet(seenKey, seenIds.take(MAX_SEEN_IDS).toSet())
+                .putStringSet(seenKey, keepSet)
                 .apply()
-            return
-        }
-
-        val fresh = announcements.filter { it.id.isNotBlank() && !seenIds.contains(it.id) }
-        if (fresh.isEmpty()) return
-
-        fresh.forEach { seenIds.add(it.id) }
-        // Keep newest IDs bounded
-        val keepSet = if (seenIds.size > MAX_SEEN_IDS) {
-            announcements.take(MAX_SEEN_IDS).mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
+            recent
         } else {
-            seenIds
+            val fresh = announcements.filter { it.id.isNotBlank() && !seenIds.contains(it.id) }
+            if (fresh.isEmpty()) return
+            fresh.forEach { seenIds.add(it.id) }
+            val keepSet = if (seenIds.size > MAX_SEEN_IDS) {
+                HashSet(announcements.take(MAX_SEEN_IDS).mapNotNull { it.id.takeIf(String::isNotBlank) })
+            } else {
+                HashSet(seenIds)
+            }
+            prefs.edit().putStringSet(seenKey, keepSet).apply()
+            fresh.filter { notice ->
+                notice.authorUid != profile.userId && matchesProfile(profile, notice.track)
+            }
         }
-        prefs.edit().putStringSet(seenKey, keepSet).apply()
 
-        if (!hasNotificationPermission(context)) return
-
-        fresh.asReversed().forEach { notice ->
-            // Do not notify the author about their own newly posted announcement
-            if (notice.authorUid == profile.userId) return@forEach
-            if (!matchesProfile(profile, notice.track)) return@forEach
+        if (candidates.isEmpty()) return
+        candidates.asReversed().take(3).forEach { notice ->
             showAnnouncementNotification(context, notice)
         }
     }
 
+    fun sendTestNotification(context: Context): Result<Unit> {
+        return runCatching {
+            ensureChannel(context)
+            check(hasNotificationPermission(context)) {
+                "Notifications are turned off for NYCLM Portal. Enable them in phone Settings."
+            }
+            val demoNotice = Announcement(
+                id = "test_alert_${System.currentTimeMillis()}",
+                title = "NYCLM Portal Alerts Active",
+                body = "You will receive phone notifications here whenever Admin posts a new announcement.",
+                category = "GENERAL",
+                track = "ALL",
+                priority = AnnouncementPriority.NORMAL.name,
+                authorName = "NYCLM Admin"
+            )
+            postNotification(context, demoNotice, notificationId = 99001)
+        }
+    }
+
     private fun showAnnouncementNotification(context: Context, notice: Announcement) {
+        postNotification(context, notice, notificationId = notice.id.hashCode())
+    }
+
+    private fun postNotification(
+        context: Context,
+        notice: Announcement,
+        notificationId: Int
+    ) {
         val isUrgent = notice.priorityEnum == AnnouncementPriority.URGENT
         val title = if (isUrgent) "URGENT: ${notice.title}" else notice.title
         val subtitle = "${notice.categoryEnum.label} • ${notice.authorName}"
@@ -124,13 +188,13 @@ object AnnouncementNotificationHelper {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            notice.id.hashCode(),
+            notificationId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_announcement)
             .setContentTitle(title)
             .setContentText(notice.body)
             .setSubText(subtitle)
@@ -141,12 +205,20 @@ object AnnouncementNotificationHelper {
             )
             .setPriority(if (isUrgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notice.id.hashCode(), notification)
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (se: SecurityException) {
+            Log.e(TAG, "Notification permission denied when posting alert", se)
+            throw se
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to post notification for ${notice.id}", e)
+            throw e
         }
     }
 }

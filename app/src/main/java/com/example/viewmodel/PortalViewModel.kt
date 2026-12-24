@@ -54,7 +54,10 @@ class PortalViewModel(
     private val repository: PortalRepository
 ) : ViewModel() {
 
-    private fun <T> Flow<T>.asUiStateFlow(fallbackError: String): StateFlow<UiState<T>> =
+    private fun <T> Flow<T>.asUiStateFlow(
+        fallbackError: String,
+        started: SharingStarted = SharingStarted.WhileSubscribed(5000L)
+    ): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
                 val fsError = generateSequence(error) { it.cause }
@@ -65,7 +68,7 @@ class PortalViewModel(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000L),
+                started = started,
                 initialValue = UiState.Loading
             )
 
@@ -112,7 +115,10 @@ class PortalViewModel(
         repository.observeAssignments().asUiStateFlow("Unable to load assignments.")
 
     val announcementsState: StateFlow<UiState<List<Announcement>>> =
-        repository.observeAnnouncements().asUiStateFlow("Unable to load announcements.")
+        repository.observeAnnouncements().asUiStateFlow(
+            fallbackError = "Unable to load announcements.",
+            started = SharingStarted.Eagerly
+        )
 
     val submissionsState: StateFlow<UiState<List<Submission>>> =
         isStaffFlow.flatMapLatest { isStaff ->
@@ -324,6 +330,46 @@ class PortalViewModel(
         return repository.loadMaterialAttachments(materialId)
     }
 
+    fun updateMaterial(
+        existing: StudyMaterial,
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        courseOrClass: String,
+        description: String,
+        contentBody: String,
+        fileName: String,
+        externalUrl: String,
+        removedGroupIds: Set<String> = emptySet(),
+        newAttachments: List<PreparedUploadFile> = emptyList(),
+        keptAttachments: List<MaterialAttachment> = emptyList()
+    ) {
+        runMutation("Study note updated!") {
+            repository.updateMaterial(
+                existing, title, subject, track, courseOrClass, description,
+                contentBody, fileName, externalUrl, removedGroupIds, newAttachments, keptAttachments
+            )
+        }
+    }
+
+    fun deleteMaterial(material: StudyMaterial, onDeleted: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.deleteMaterial(material.id)
+                    .onSuccess {
+                        onDeleted(material.id)
+                        _messages.tryEmit("Deleted \"${material.title}\".")
+                    }
+                    .onFailure { err ->
+                        _messages.tryEmit(friendlyFirestoreMessage(err, err.localizedMessage ?: "Failed to delete note."))
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun createAssignment(
         author: UserProfile,
         title: String,
@@ -412,6 +458,25 @@ class PortalViewModel(
             else "Announcement posted!"
         ) {
             repository.postAnnouncement(author, title, body, category, track, priority, shareToChat)
+        }
+    }
+
+    fun updateAnnouncement(
+        announcement: Announcement,
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority
+    ) {
+        runMutation("Announcement updated!") {
+            repository.updateAnnouncement(announcement.id, title, body, category, track, priority)
+        }
+    }
+
+    fun deleteAnnouncement(announcement: Announcement) {
+        runMutation("Deleted announcement \"${announcement.title}\".") {
+            repository.deleteAnnouncement(announcement.id)
         }
     }
 

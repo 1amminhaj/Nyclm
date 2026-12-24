@@ -34,12 +34,15 @@ import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Grade
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -52,6 +55,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +89,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CopiedLocalFile
 import com.example.data.FileExportHelper
+import com.example.data.OfflineNotesStore
 import com.example.data.PreparedUploadFile
+import kotlinx.coroutines.launch
 import com.example.model.Assignment
 import com.example.model.MaterialAttachment
 import com.example.model.StudyMaterial
@@ -131,6 +138,21 @@ fun StudyScreen(
         attachments: List<PreparedUploadFile>
     ) -> Unit,
     onLoadAttachments: suspend (String) -> Result<List<MaterialAttachment>>,
+    onUpdateMaterial: (
+        existing: StudyMaterial,
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        courseOrClass: String,
+        description: String,
+        contentBody: String,
+        fileName: String,
+        externalUrl: String,
+        removedGroupIds: Set<String>,
+        newAttachments: List<PreparedUploadFile>,
+        keptAttachments: List<MaterialAttachment>
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteMaterial: (StudyMaterial, (String) -> Unit) -> Unit = { _, _ -> },
     onCreateAssignment: (
         title: String,
         subject: String,
@@ -156,13 +178,66 @@ fun StudyScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isAdmin = profile.roleEnum == UserRole.ADMIN
     val isStaff = isAdmin || profile.roleEnum == UserRole.TEACHER
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    var showOfflineOnly by remember { mutableStateOf(false) }
+
+    var offlineNotes by remember { mutableStateOf<List<StudyMaterial>>(emptyList()) }
+    var savingOfflineId by remember { mutableStateOf<String?>(null) }
+    val offlineIds = remember(offlineNotes) { offlineNotes.map { it.id }.toSet() }
+
+    LaunchedEffect(Unit) {
+        offlineNotes = OfflineNotesStore.loadAllOfflineNotes(context)
+    }
+
+    val saveNoteOfflineAction: (StudyMaterial, List<MaterialAttachment>?) -> Unit = { mat, preloaded ->
+        if (savingOfflineId == null) {
+            scope.launch {
+                savingOfflineId = mat.id
+                try {
+                    val attachmentsToSave = when {
+                        preloaded != null -> preloaded
+                        mat.attachmentCount > 0L -> onLoadAttachments(mat.id).getOrElse { err ->
+                            onMessage(err.localizedMessage ?: "Connect to internet once to save attachments offline.")
+                            return@launch
+                        }
+                        else -> emptyList()
+                    }
+                    OfflineNotesStore.saveNoteOffline(context, mat, attachmentsToSave)
+                        .onSuccess {
+                            offlineNotes = OfflineNotesStore.loadAllOfflineNotes(context)
+                            onMessage("Saved \"${mat.title}\" for offline reading!")
+                        }
+                        .onFailure {
+                            onMessage(it.localizedMessage ?: "Failed to save note offline.")
+                        }
+                } finally {
+                    savingOfflineId = null
+                }
+            }
+        }
+    }
+
+    val removeOfflineAction: (StudyMaterial) -> Unit = { mat ->
+        scope.launch {
+            OfflineNotesStore.removeOfflineNote(context, mat.id)
+                .onSuccess {
+                    offlineNotes = OfflineNotesStore.loadAllOfflineNotes(context)
+                    onMessage("Removed \"${mat.title}\" from offline storage.")
+                }
+                .onFailure {
+                    onMessage(it.localizedMessage ?: "Failed to remove offline note.")
+                }
+        }
+    }
 
     var readerMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
+    var editMaterialTarget by remember { mutableStateOf<StudyMaterial?>(null) }
+    var deleteMaterialTarget by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingDownloadMaterial by remember { mutableStateOf<StudyMaterial?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<MaterialAttachment?>(null) }
     var submitTarget by remember { mutableStateOf<Assignment?>(null) }
@@ -197,8 +272,17 @@ fun StudyScreen(
         }
     }
 
-    val filteredMaterials = remember(materials, selectedTrackFilter, searchQuery) {
-        materials.filter { m ->
+    val combinedMaterials = remember(materials, offlineNotes, showOfflineOnly) {
+        if (showOfflineOnly) {
+            offlineNotes
+        } else {
+            val onlineIds = materials.map { it.id }.toSet()
+            materials + offlineNotes.filter { it.id !in onlineIds }
+        }
+    }
+
+    val filteredMaterials = remember(combinedMaterials, selectedTrackFilter, searchQuery) {
+        combinedMaterials.filter { m ->
             selectedTrackFilter.matches(m.track) && (
                 searchQuery.isBlank() ||
                     m.title.contains(searchQuery, ignoreCase = true) ||
@@ -277,24 +361,65 @@ fun StudyScreen(
                         contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 96.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = !showOfflineOnly,
+                                    onClick = { showOfflineOnly = false },
+                                    label = { Text("All Notes") },
+                                    modifier = Modifier.testTag("notes_filter_all")
+                                )
+                                FilterChip(
+                                    selected = showOfflineOnly,
+                                    onClick = { showOfflineOnly = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.OfflinePin,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (showOfflineOnly) MissionEmeraldDark else MissionEmerald
+                                        )
+                                    },
+                                    label = { Text("Saved Offline (${offlineNotes.size})") },
+                                    modifier = Modifier.testTag("notes_filter_offline")
+                                )
+                            }
+                        }
                         if (filteredMaterials.isEmpty()) {
                             item {
                                 EmptyStateCard(
-                                    icon = Icons.Rounded.Description,
-                                    title = "No study notes here yet",
-                                    message = if (isStaff) "Tap + to publish notes and downloadable study material for students."
-                                    else "Notes uploaded by your Computer & Coaching faculty will appear here."
+                                    icon = if (showOfflineOnly) Icons.Rounded.OfflinePin else Icons.Rounded.Description,
+                                    title = if (showOfflineOnly) "No offline notes saved yet" else "No study notes here yet",
+                                    message = when {
+                                        showOfflineOnly -> "Tap \"Save Offline\" on any study note to open its text, PDFs, and images anytime without internet."
+                                        isStaff -> "Tap + to publish notes and downloadable study material for students."
+                                        else -> "Notes uploaded by your Computer & Coaching faculty will appear here."
+                                    }
                                 )
                             }
                         } else {
                             items(filteredMaterials, key = { it.id }) { mat ->
+                                val isSaved = mat.id in offlineIds
                                 StudyMaterialCard(
                                     material = mat,
+                                    isSavedOffline = isSaved,
+                                    isSavingOffline = savingOfflineId == mat.id,
+                                    isAdmin = isAdmin,
                                     onRead = { readerMaterial = mat },
+                                    onSaveOffline = {
+                                        if (isSaved) removeOfflineAction(mat)
+                                        else saveNoteOfflineAction(mat, null)
+                                    },
                                     onDownload = {
                                         pendingDownloadMaterial = mat
                                         saveNoteLauncher.launch(mat.fileName.ifBlank { "study_note.txt" })
-                                    }
+                                    },
+                                    onEdit = { editMaterialTarget = mat },
+                                    onDelete = { deleteMaterialTarget = mat }
                                 )
                             }
                         }
@@ -383,11 +508,24 @@ fun StudyScreen(
         }
     }
 
-    // Study Material Reader Dialog (with inline image previews & PDF open/save)
+    // Study Material Reader Dialog (offline-first attachments + inline image previews & PDF open/save)
     readerMaterial?.let { mat ->
+        val isSaved = mat.id in offlineIds
         StudyMaterialReaderDialog(
             material = mat,
-            onLoadAttachments = onLoadAttachments,
+            isSavedOffline = isSaved,
+            isSavingOffline = savingOfflineId == mat.id,
+            onLoadAttachments = { id ->
+                if (OfflineNotesStore.isNoteSavedOffline(context, id)) {
+                    OfflineNotesStore.loadOfflineAttachments(context, id)
+                } else {
+                    onLoadAttachments(id)
+                }
+            },
+            onToggleOffline = { loadedAttachments ->
+                if (isSaved) removeOfflineAction(mat)
+                else saveNoteOfflineAction(mat, loadedAttachments)
+            },
             onOpenAttachment = { att ->
                 FileExportHelper.openAttachmentWithSystemViewer(context, att)
                     .onFailure { onMessage(it.localizedMessage ?: "No viewer app found for this file.") }
@@ -446,6 +584,63 @@ fun StudyScreen(
         )
     }
 
+    // Admin Edit Study Note Dialog
+    editMaterialTarget?.let { target ->
+        PublishMaterialDialog(
+            defaultTrack = TrackFilter.fromRaw(target.track),
+            editingMaterial = target,
+            onLoadExistingAttachments = onLoadAttachments,
+            onDismiss = { editMaterialTarget = null },
+            onPublish = { _, _, _, _, _, _, _, _, _ -> },
+            onSaveEdit = { title, subject, track, course, desc, content, fileName, extUrl, removedGroupIds, newAttachments, keptAttachments ->
+                onUpdateMaterial(
+                    target, title, subject, track, course, desc, content,
+                    fileName, extUrl, removedGroupIds, newAttachments, keptAttachments
+                )
+                editMaterialTarget = null
+            },
+            onMessage = onMessage
+        )
+    }
+
+    // Admin Delete Study Note Confirmation Dialog
+    deleteMaterialTarget?.let { mat ->
+        AlertDialog(
+            onDismissRequest = { deleteMaterialTarget = null },
+            title = { Text("Delete Study Note?") },
+            text = {
+                Text(
+                    if (mat.attachmentCount > 0L) {
+                        "Delete \"${mat.title}\" and its ${mat.attachmentCount} attached file(s) permanently? Students who already saved it offline will still keep their saved copy."
+                    } else {
+                        "Delete \"${mat.title}\" permanently? Students will no longer see it online."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMaterial(mat) { deletedId ->
+                            scope.launch {
+                                OfflineNotesStore.removeOfflineNote(context, deletedId)
+                                offlineNotes = OfflineNotesStore.loadAllOfflineNotes(context)
+                            }
+                        }
+                        deleteMaterialTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError),
+                    modifier = Modifier.testTag("confirm_delete_material_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteMaterialTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     // Staff Create Assignment Dialog
     if (showCreateAssignmentDialog) {
         CreateAssignmentDialog(
@@ -496,8 +691,14 @@ fun StudyScreen(
 @Composable
 private fun StudyMaterialCard(
     material: StudyMaterial,
+    isSavedOffline: Boolean,
+    isSavingOffline: Boolean,
+    isAdmin: Boolean,
     onRead: () -> Unit,
-    onDownload: () -> Unit
+    onSaveOffline: () -> Unit,
+    onDownload: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -517,12 +718,53 @@ private fun StudyMaterialCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TrackBadge(trackRaw = material.track)
-                StatusPill(
-                    text = material.subject,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TrackBadge(trackRaw = material.track)
+                    if (isSavedOffline) {
+                        StatusPill(
+                            text = "Offline",
+                            containerColor = MissionEmeraldContainer,
+                            contentColor = MissionEmeraldDark,
+                            icon = Icons.Rounded.OfflinePin
+                        )
+                    } else {
+                        StatusPill(
+                            text = material.subject,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (isAdmin) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onEdit,
+                            modifier = Modifier.testTag("edit_material_${material.id}")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "Edit study note",
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_material_${material.id}")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete study note",
+                                tint = StatusError,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
             Text(
                 text = material.title,
@@ -536,31 +778,72 @@ private fun StudyMaterialCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (material.attachmentCount > 0L) {
-                StatusPill(
-                    text = material.attachmentSummary.ifBlank { "${material.attachmentCount} file(s) attached" },
-                    containerColor = RoyalNavyContainer,
-                    contentColor = RoyalNavyDark,
-                    icon = Icons.Rounded.AttachFile
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSavedOffline) {
+                    StatusPill(
+                        text = material.subject,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (material.attachmentCount > 0L) {
+                    StatusPill(
+                        text = material.attachmentSummary.ifBlank { "${material.attachmentCount} file(s) attached" },
+                        containerColor = RoyalNavyContainer,
+                        contentColor = RoyalNavyDark,
+                        icon = Icons.Rounded.AttachFile
+                    )
+                }
             }
+            Text(
+                text = "${material.courseOrClass} • by ${material.authorName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "${material.courseOrClass} • by ${material.authorName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                OutlinedButton(
+                    onClick = onSaveOffline,
+                    enabled = !isSavingOffline,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_offline_note_${material.id}")
+                ) {
+                    if (isSavingOffline) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Saving...", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Icon(
+                            imageVector = if (isSavedOffline) Icons.Rounded.CloudDone else Icons.Rounded.OfflinePin,
+                            contentDescription = if (isSavedOffline) "Saved offline" else "Save offline",
+                            tint = MissionEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isSavedOffline) "Saved" else "Save Offline",
+                            maxLines = 1,
+                            color = MissionEmeraldDark,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
                 FilledTonalButton(
                     onClick = if (material.attachmentCount > 0L) onRead else onDownload,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("download_note_button")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("download_note_button")
                 ) {
                     Icon(
                         imageVector = if (material.attachmentCount > 0L) Icons.Rounded.AttachFile else Icons.Rounded.Download,
@@ -569,7 +852,8 @@ private fun StudyMaterialCard(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = if (material.attachmentCount > 0L) "Open Files" else "Download",
+                        text = if (material.attachmentCount > 0L) "Open Files" else "Export",
+                        maxLines = 1,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -907,7 +1191,10 @@ private fun GradeSubmissionDialog(
 @Composable
 private fun StudyMaterialReaderDialog(
     material: StudyMaterial,
+    isSavedOffline: Boolean,
+    isSavingOffline: Boolean,
     onLoadAttachments: suspend (String) -> Result<List<MaterialAttachment>>,
+    onToggleOffline: (List<MaterialAttachment>?) -> Unit,
     onOpenAttachment: (MaterialAttachment) -> Unit,
     onSaveAttachment: (MaterialAttachment) -> Unit,
     onDownloadSummary: () -> Unit,
@@ -917,7 +1204,7 @@ private fun StudyMaterialReaderDialog(
     var isLoading by remember(material.id) { mutableStateOf(material.attachmentCount > 0L) }
     var loadError by remember(material.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(material.id, material.attachmentCount) {
+    LaunchedEffect(material.id, material.attachmentCount, isSavedOffline) {
         if (material.attachmentCount > 0L) {
             isLoading = true
             loadError = null
@@ -932,7 +1219,20 @@ private fun StudyMaterialReaderDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TrackBadge(trackRaw = material.track)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TrackBadge(trackRaw = material.track)
+                    if (isSavedOffline) {
+                        StatusPill(
+                            text = "Saved Offline",
+                            containerColor = MissionEmeraldContainer,
+                            contentColor = MissionEmeraldDark,
+                            icon = Icons.Rounded.OfflinePin
+                        )
+                    }
+                }
                 Text(material.title, style = MaterialTheme.typography.titleLarge)
                 Text(
                     "${material.subject} • ${material.courseOrClass}",
@@ -1070,14 +1370,34 @@ private fun StudyMaterialReaderDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDownloadSummary) {
-                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Button(
+                onClick = { onToggleOffline(if (material.attachmentCount > 0L && !isLoading && loadError == null) attachments else null) },
+                enabled = !isSavingOffline && (!isLoading || isSavedOffline),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isSavedOffline) RoyalNavy else MissionEmerald
+                ),
+                modifier = Modifier.testTag("reader_save_offline_button")
+            ) {
+                Icon(
+                    imageVector = if (isSavedOffline) Icons.Rounded.CloudDone else Icons.Rounded.OfflinePin,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(Modifier.width(6.dp))
-                Text("Save Note (.txt)")
+                Text(
+                    when {
+                        isSavingOffline -> "Saving..."
+                        isSavedOffline -> "Saved Offline"
+                        else -> "Save Offline"
+                    }
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDownloadSummary) { Text("Export .txt") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
         }
     )
 }
@@ -1087,24 +1407,69 @@ private fun PublishMaterialDialog(
     defaultTrack: TrackFilter,
     onDismiss: () -> Unit,
     onPublish: (String, String, TrackFilter, String, String, String, String, String, List<PreparedUploadFile>) -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    editingMaterial: StudyMaterial? = null,
+    onLoadExistingAttachments: (suspend (String) -> Result<List<MaterialAttachment>>)? = null,
+    onSaveEdit: ((
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        course: String,
+        desc: String,
+        contentBody: String,
+        fileName: String,
+        externalUrl: String,
+        removedGroupIds: Set<String>,
+        newAttachments: List<PreparedUploadFile>,
+        keptAttachments: List<MaterialAttachment>
+    ) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    var title by remember { mutableStateOf("") }
-    var subject by remember { mutableStateOf("") }
-    var track by remember { mutableStateOf(defaultTrack) }
-    var course by remember { mutableStateOf(if (defaultTrack == TrackFilter.COACHING) "Class 10" else "ADCA / DCA") }
-    var description by remember { mutableStateOf("") }
-    var contentBody by remember { mutableStateOf("") }
-    var fileName by remember { mutableStateOf("") }
-    var externalUrl by remember { mutableStateOf("") }
-    var attachments by remember { mutableStateOf<List<PreparedUploadFile>>(emptyList()) }
+    val isEditing = editingMaterial != null
+    var title by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.title.orEmpty()) }
+    var subject by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.subject.orEmpty()) }
+    var track by remember(editingMaterial?.id) {
+        mutableStateOf(editingMaterial?.let { TrackFilter.fromRaw(it.track) } ?: defaultTrack)
+    }
+    var course by remember(editingMaterial?.id) {
+        mutableStateOf(
+            editingMaterial?.courseOrClass
+                ?: if (defaultTrack == TrackFilter.COACHING) "Class 10" else "ADCA / DCA"
+        )
+    }
+    var description by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.description.orEmpty()) }
+    var contentBody by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.contentBody.orEmpty()) }
+    var fileName by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.fileName.orEmpty()) }
+    var externalUrl by remember(editingMaterial?.id) { mutableStateOf(editingMaterial?.externalUrl.orEmpty()) }
+    var attachments by remember(editingMaterial?.id) { mutableStateOf<List<PreparedUploadFile>>(emptyList()) }
+    var existingAttachments by remember(editingMaterial?.id) { mutableStateOf<List<MaterialAttachment>>(emptyList()) }
+    var removedGroupIds by remember(editingMaterial?.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var loadingExisting by remember(editingMaterial?.id) {
+        mutableStateOf(editingMaterial != null && editingMaterial.attachmentCount > 0L)
+    }
+
+    LaunchedEffect(editingMaterial?.id) {
+        val mat = editingMaterial ?: return@LaunchedEffect
+        val loader = onLoadExistingAttachments ?: return@LaunchedEffect
+        if (mat.attachmentCount > 0L) {
+            loadingExisting = true
+            loader(mat.id)
+                .onSuccess { existingAttachments = it }
+                .onFailure { onMessage("Could not load existing files: ${it.localizedMessage}") }
+            loadingExisting = false
+        }
+    }
+
+    val keptExisting = remember(existingAttachments, removedGroupIds) {
+        existingAttachments.filter { it.groupId !in removedGroupIds }
+    }
+    val totalFileCount = keptExisting.size + attachments.size
 
     val pdfPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            if (attachments.size >= 6) {
+            if (totalFileCount >= 6) {
                 onMessage("Maximum 6 attachments per study note.")
             } else {
                 FileExportHelper.prepareStudyAttachmentFromUri(context, uri)
@@ -1121,7 +1486,7 @@ private fun PublishMaterialDialog(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            val remaining = (6 - attachments.size).coerceAtLeast(0)
+            val remaining = (6 - totalFileCount).coerceAtLeast(0)
             if (remaining == 0) {
                 onMessage("Maximum 6 attachments per study note.")
                 return@rememberLauncherForActivityResult
@@ -1141,7 +1506,7 @@ private fun PublishMaterialDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Publish Study Note") },
+        title = { Text(if (isEditing) "Edit Study Note" else "Publish Study Note") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1155,11 +1520,54 @@ private fun PublishMaterialDialog(
                 OutlinedTextField(
                     contentBody,
                     { contentBody = it },
-                    label = { Text(if (attachments.isEmpty()) "Full Notes Content *" else "Additional Notes (optional)") },
+                    label = { Text(if (totalFileCount == 0) "Full Notes Content *" else "Additional Notes (optional)") },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Existing attachments when editing
+                if (isEditing && loadingExisting) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Loading existing files...", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (keptExisting.isNotEmpty()) {
+                    Text("Existing Attachments", style = MaterialTheme.typography.labelLarge, color = RoyalNavy)
+                    keptExisting.forEach { file ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RoyalNavyContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (file.isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = if (file.isPdf) Color(0xFFB3261E) else RoyalNavy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(file.fileName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(FileExportHelper.formatFileSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall, color = RoyalNavyDark)
+                                }
+                                IconButton(
+                                    onClick = { removedGroupIds = removedGroupIds + file.groupId }
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove existing file", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Direct PDF & Image attachment pickers
                 Text("Attach PDF or Images (up to 6 files)", style = MaterialTheme.typography.labelLarge, color = RoyalNavy)
@@ -1230,10 +1638,20 @@ private fun PublishMaterialDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onPublish(title, subject, track, course, description, contentBody, fileName, externalUrl, attachments) },
-                enabled = title.trim().length >= 2 && (contentBody.trim().length >= 2 || attachments.isNotEmpty())
+                onClick = {
+                    if (isEditing && onSaveEdit != null) {
+                        onSaveEdit(
+                            title, subject, track, course, description, contentBody,
+                            fileName, externalUrl, removedGroupIds, attachments, keptExisting
+                        )
+                    } else {
+                        onPublish(title, subject, track, course, description, contentBody, fileName, externalUrl, attachments)
+                    }
+                },
+                enabled = !loadingExisting && title.trim().length >= 2 && (contentBody.trim().length >= 2 || totalFileCount > 0),
+                modifier = Modifier.testTag("publish_material_submit_button")
             ) {
-                Text("Publish")
+                Text(if (isEditing) "Save Changes" else "Publish")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

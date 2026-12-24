@@ -704,6 +704,139 @@ class PortalRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updateMaterial(
+        existing: StudyMaterial,
+        title: String,
+        subject: String,
+        track: TrackFilter,
+        courseOrClass: String,
+        description: String,
+        contentBody: String,
+        fileName: String,
+        externalUrl: String,
+        removedGroupIds: Set<String> = emptySet(),
+        newAttachments: List<PreparedUploadFile> = emptyList(),
+        keptAttachments: List<MaterialAttachment> = emptyList()
+    ): Result<Unit> {
+        var docPath = "materials/${existing.id}"
+        return try {
+            requireUserId()
+            require(existing.id.isNotBlank()) { "Study note ID is required." }
+            val ref = db.collection("materials").document(existing.id)
+            val safeTitle = title.trim().take(140)
+            require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+
+            val totalAttachments = (keptAttachments.size + newAttachments.size).coerceIn(0, 10)
+            val allFileNames = keptAttachments.map { it.fileName } + newAttachments.map { it.fileName }
+            val safeBody = contentBody.trim().ifBlank {
+                if (allFileNames.isNotEmpty()) "Attached files: ${allFileNames.joinToString(", ")}"
+                else ""
+            }.take(20000)
+            require(safeBody.length >= 2) { "Please add study notes content or attach a PDF/image." }
+
+            val safeFile = fileName.trim()
+                .ifBlank { allFileNames.firstOrNull().orEmpty() }
+                .ifBlank { existing.fileName }
+                .ifBlank { "${safeTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_")}.txt" }
+                .take(140)
+
+            val pdfCount = keptAttachments.count { it.isPdf } + newAttachments.count { it.isPdf }
+            val imgCount = keptAttachments.count { it.isImage } + newAttachments.count { it.isImage }
+            val summary = buildList {
+                if (pdfCount > 0) add(if (pdfCount == 1) "1 PDF" else "$pdfCount PDFs")
+                if (imgCount > 0) add(if (imgCount == 1) "1 image" else "$imgCount images")
+            }.joinToString(" • ").take(240)
+
+            // Delete removed attachment chunks first
+            if (removedGroupIds.isNotEmpty()) {
+                val snap = ref.collection("files").get().await()
+                val toDelete = snap.documents.filter { doc ->
+                    removedGroupIds.contains(doc.getString("groupId"))
+                }
+                toDelete.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // Upload newly attached PDFs/images
+            val rawChunkSize = 500_000
+            newAttachments.take((10 - keptAttachments.size).coerceAtLeast(0)).forEachIndexed { fileIdx, file ->
+                val groupId = "att_${fileIdx}_${System.currentTimeMillis()}"
+                val totalChunks = ((file.bytes.size + rawChunkSize - 1) / rawChunkSize).coerceIn(1, 6)
+                for (chunkIdx in 0 until totalChunks) {
+                    val start = chunkIdx * rawChunkSize
+                    val end = minOf(start + rawChunkSize, file.bytes.size)
+                    val slice = file.bytes.copyOfRange(start, end)
+                    val chunkB64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                    val chunkDocId = "${groupId}_c$chunkIdx"
+                    val chunkRef = ref.collection("files").document(chunkDocId)
+                    docPath = chunkRef.path
+                    chunkRef.set(
+                        mapOf(
+                            "materialId" to ref.id,
+                            "groupId" to groupId,
+                            "fileName" to file.fileName.take(180),
+                            "mimeType" to file.mimeType.take(100),
+                            "sizeBytes" to file.sizeBytes.coerceIn(1L, 3_145_728L),
+                            "chunkIndex" to chunkIdx.toLong(),
+                            "chunkCount" to totalChunks.toLong(),
+                            "dataBase64" to chunkB64,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "title" to safeTitle,
+                    "subject" to subject.trim().ifBlank { "General" }.take(80),
+                    "track" to track.name,
+                    "courseOrClass" to courseOrClass.trim().ifBlank { "All Batches" }.take(80),
+                    "description" to description.trim().ifBlank { safeTitle }.take(600),
+                    "contentBody" to safeBody,
+                    "fileName" to safeFile,
+                    "externalUrl" to externalUrl.trim().take(500),
+                    "attachmentCount" to totalAttachments.toLong(),
+                    "attachmentSummary" to summary,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMaterial(materialId: String): Result<Unit> {
+        val docPath = "materials/$materialId"
+        return try {
+            requireUserId()
+            require(materialId.isNotBlank()) { "Study note ID is required." }
+            val ref = db.collection("materials").document(materialId)
+            val fileDocs = ref.collection("files").get().await().documents
+            val allRefs = fileDocs.map { it.reference } + ref
+            allRefs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // --- ASSIGNMENTS & SUBMISSIONS ---
 
     fun observeAssignments(): Flow<List<Assignment>> = flow {
@@ -1024,6 +1157,56 @@ class PortalRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAnnouncement(
+        announcementId: String,
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority
+    ): Result<Unit> {
+        val docPath = "announcements/$announcementId"
+        return try {
+            requireUserId()
+            require(announcementId.isNotBlank()) { "Announcement ID is required." }
+            val safeTitle = title.trim().take(140)
+            require(safeTitle.length >= 2) { "Title must be at least 2 characters." }
+            val safeBody = body.trim().ifBlank { safeTitle }.take(2500)
+            db.collection("announcements").document(announcementId)
+                .update(
+                    mapOf(
+                        "title" to safeTitle,
+                        "body" to safeBody,
+                        "category" to category.name,
+                        "track" to track.name,
+                        "priority" to priority.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAnnouncement(announcementId: String): Result<Unit> {
+        val docPath = "announcements/$announcementId"
+        return try {
+            requireUserId()
+            require(announcementId.isNotBlank()) { "Announcement ID is required." }
+            db.collection("announcements").document(announcementId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

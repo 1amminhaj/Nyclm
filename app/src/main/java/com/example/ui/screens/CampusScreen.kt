@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -76,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AnnouncementNotificationHelper
 import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
 import com.example.model.Announcement
@@ -141,12 +144,23 @@ fun CampusScreen(
         priority: AnnouncementPriority,
         shareToChat: Boolean
     ) -> Unit,
+    onUpdateAnnouncement: (
+        announcement: Announcement,
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        track: TrackFilter,
+        priority: AnnouncementPriority
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteAnnouncement: (Announcement) -> Unit = {},
     notificationsEnabled: Boolean = true,
     onRequestNotifications: () -> Unit = {},
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
+    val context = LocalContext.current
+    val isAdmin = profile.roleEnum == UserRole.ADMIN
+    val isStaff = isAdmin || profile.roleEnum == UserRole.TEACHER
     var selectedTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     LaunchedEffect(initialTab) {
         selectedTab = initialTab.coerceIn(0, 2)
@@ -155,6 +169,8 @@ fun CampusScreen(
     var payDialogTarget by remember { mutableStateOf<FeePayment?>(null) }
     var showNewFeeDialog by remember { mutableStateOf(false) }
     var showNoticeDialog by remember { mutableStateOf(false) }
+    var editNoticeTarget by remember { mutableStateOf<Announcement?>(null) }
+    var deleteNoticeTarget by remember { mutableStateOf<Announcement?>(null) }
     val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -427,45 +443,66 @@ fun CampusScreen(
                         item {
                             TrackFilterBar(selected = selectedTrackFilter, onSelected = onSelectTrackFilter)
                         }
-                        if (!notificationsEnabled) {
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = RoyalNavyContainer.copy(alpha = 0.7f)),
-                                    border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.25f))
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (notificationsEnabled) MissionEmeraldContainer.copy(alpha = 0.55f)
+                                    else RoyalNavyContainer.copy(alpha = 0.7f)
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (notificationsEnabled) MissionEmerald.copy(alpha = 0.3f)
+                                    else RoyalNavy.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.NotificationsActive,
-                                            contentDescription = null,
-                                            tint = RoyalNavy,
-                                            modifier = Modifier.size(22.dp)
+                                    Icon(
+                                        Icons.Rounded.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = if (notificationsEnabled) MissionEmeraldDark else RoyalNavy,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            if (notificationsEnabled) "Phone alerts active" else "Enable phone alerts",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (notificationsEnabled) MissionEmeraldDark else RoyalNavyDark,
+                                            fontWeight = FontWeight.Bold
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "Enable phone alerts",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = RoyalNavyDark,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                "Receive instant notifications for new Admin notices.",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        FilledTonalButton(
-                                            onClick = onRequestNotifications,
-                                            modifier = Modifier.testTag("enable_notifications_button")
+                                        Text(
+                                            if (notificationsEnabled) "New Admin notices trigger instant alerts."
+                                            else "Tap Allow or Settings to turn on announcement alerts.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (notificationsEnabled) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                AnnouncementNotificationHelper.sendTestNotification(context)
+                                                    .onSuccess { onMessage("Test notification sent! Check your notification shade.") }
+                                                    .onFailure { onMessage(it.localizedMessage ?: "Unable to send test notification.") }
+                                            },
+                                            modifier = Modifier.testTag("test_notification_button")
                                         ) {
-                                            Text("Allow")
+                                            Text("Test", maxLines = 1)
+                                        }
+                                    } else {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            FilledTonalButton(
+                                                onClick = onRequestNotifications,
+                                                modifier = Modifier.testTag("enable_notifications_button")
+                                            ) {
+                                                Text("Allow", maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
@@ -482,7 +519,11 @@ fun CampusScreen(
                             }
                         } else {
                             items(filteredNotices, key = { it.id }) { notice ->
-                                AnnouncementRowCard(notice = notice)
+                                AnnouncementRowCard(
+                                    notice = notice,
+                                    onEdit = if (isAdmin) { { editNoticeTarget = notice } } else null,
+                                    onDelete = if (isAdmin) { { deleteNoticeTarget = notice } } else null
+                                )
                             }
                         }
                     }
@@ -530,6 +571,45 @@ fun CampusScreen(
             onPost = { title, body, category, track, priority, shareToChat ->
                 onPostAnnouncement(title, body, category, track, priority, shareToChat)
                 showNoticeDialog = false
+            }
+        )
+    }
+
+    editNoticeTarget?.let { target ->
+        PostAnnouncementDialog(
+            editingAnnouncement = target,
+            onDismiss = { editNoticeTarget = null },
+            onPost = { title, body, category, track, priority, _ ->
+                onUpdateAnnouncement(target, title, body, category, track, priority)
+                editNoticeTarget = null
+            }
+        )
+    }
+
+    deleteNoticeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteNoticeTarget = null },
+            title = { Text("Delete Announcement?") },
+            text = {
+                Text(
+                    "Remove \"${target.title}\" from the Notices board? (If also posted in Chat, you can delete that card inside Chat.)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAnnouncement(target)
+                        deleteNoticeTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError),
+                    modifier = Modifier.testTag("confirm_delete_announcement_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteNoticeTarget = null }) { Text("Cancel") }
             }
         )
     }
@@ -957,19 +1037,27 @@ fun PostAnnouncementDialog(
         priority: AnnouncementPriority,
         shareToChat: Boolean
     ) -> Unit,
-    defaultShareToChat: Boolean = true
+    defaultShareToChat: Boolean = true,
+    editingAnnouncement: Announcement? = null
 ) {
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var track by remember { mutableStateOf(TrackFilter.ALL) }
-    var category by remember { mutableStateOf(AnnouncementCategory.GENERAL) }
-    var priority by remember { mutableStateOf(AnnouncementPriority.NORMAL) }
-    var shareToChat by remember { mutableStateOf(defaultShareToChat) }
+    val isEditing = editingAnnouncement != null
+    var title by remember(editingAnnouncement?.id) { mutableStateOf(editingAnnouncement?.title.orEmpty()) }
+    var body by remember(editingAnnouncement?.id) { mutableStateOf(editingAnnouncement?.body.orEmpty()) }
+    var track by remember(editingAnnouncement?.id) {
+        mutableStateOf(TrackFilter.fromRaw(editingAnnouncement?.track))
+    }
+    var category by remember(editingAnnouncement?.id) {
+        mutableStateOf(AnnouncementCategory.fromRaw(editingAnnouncement?.category))
+    }
+    var priority by remember(editingAnnouncement?.id) {
+        mutableStateOf(AnnouncementPriority.fromRaw(editingAnnouncement?.priority))
+    }
+    var shareToChat by remember(editingAnnouncement?.id) { mutableStateOf(defaultShareToChat) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.Campaign, contentDescription = null, tint = RoyalNavy) },
-        title = { Text("Post Announcement") },
+        title = { Text(if (isEditing) "Edit Announcement" else "Post Announcement") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1029,38 +1117,40 @@ fun PostAnnouncementDialog(
                         }
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SaffronAmberContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (!isEditing) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SaffronAmberContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Also post in Chat Section",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Sends phone alerts & a notice card in Chat",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Also post in Chat Section",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Sends phone alerts & a notice card in Chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = shareToChat,
+                                onCheckedChange = { shareToChat = it },
+                                modifier = Modifier.testTag("announcement_share_chat_switch")
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = shareToChat,
-                            onCheckedChange = { shareToChat = it },
-                            modifier = Modifier.testTag("announcement_share_chat_switch")
-                        )
                     }
                 }
             }
@@ -1070,7 +1160,7 @@ fun PostAnnouncementDialog(
                 onClick = { onPost(title, body, category, track, priority, shareToChat) },
                 enabled = title.trim().length >= 2 && body.trim().length >= 2,
                 modifier = Modifier.testTag("announcement_submit_button")
-            ) { Text("Send Notice") }
+            ) { Text(if (isEditing) "Save Changes" else "Send Notice") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

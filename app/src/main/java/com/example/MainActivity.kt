@@ -72,6 +72,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -318,7 +321,20 @@ private fun PortalScaffold(
         notificationsEnabled = granted && AnnouncementNotificationHelper.hasNotificationPermission(context)
         if (granted) {
             viewModel.emitMessage("Announcement phone notifications enabled!")
+        } else {
+            viewModel.emitMessage("Allow notifications in Settings to get Admin announcement alerts.")
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(profile.userId) {
@@ -338,8 +354,10 @@ private fun PortalScaffold(
         }
     }
 
-    LaunchedEffect(profile.userId, announcements) {
-        AnnouncementNotificationHelper.processAnnouncements(context, profile, announcements)
+    LaunchedEffect(profile.userId, announcements, notificationsEnabled) {
+        if (notificationsEnabled) {
+            AnnouncementNotificationHelper.processAnnouncements(context, profile, announcements)
+        }
     }
 
     val coachingMessages = (coachingMessagesState as? UiState.Success)?.data.orEmpty()
@@ -588,6 +606,15 @@ private fun PortalScaffold(
                         viewModel.publishMaterial(profile, title, subject, track, course, desc, content, fileName, extUrl, attachments)
                     },
                     onLoadAttachments = viewModel::loadMaterialAttachments,
+                    onUpdateMaterial = { existing, title, subject, track, course, desc, content, fileName, extUrl, removedGroupIds, newAttachments, keptAttachments ->
+                        viewModel.updateMaterial(
+                            existing, title, subject, track, course, desc, content,
+                            fileName, extUrl, removedGroupIds, newAttachments, keptAttachments
+                        )
+                    },
+                    onDeleteMaterial = { mat, onDeleted ->
+                        viewModel.deleteMaterial(mat, onDeleted)
+                    },
                     onCreateAssignment = { title, subject, track, course, instructions, dueDate, maxMarks ->
                         viewModel.createAssignment(profile, title, subject, track, course, instructions, dueDate, maxMarks)
                     },
@@ -630,12 +657,21 @@ private fun PortalScaffold(
                     onPostAnnouncement = { title, body, cat, track, prio, shareToChat ->
                         viewModel.postAnnouncement(profile, title, body, cat, track, prio, shareToChat)
                     },
+                    onUpdateAnnouncement = { target, title, body, cat, track, prio ->
+                        viewModel.updateAnnouncement(target, title, body, cat, track, prio)
+                    },
+                    onDeleteAnnouncement = viewModel::deleteAnnouncement,
                     notificationsEnabled = notificationsEnabled,
                     onRequestNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            androidx.core.content.ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
+                            AnnouncementNotificationHelper.openNotificationSettings(context)
                         }
                     },
                     onMessage = viewModel::emitMessage
