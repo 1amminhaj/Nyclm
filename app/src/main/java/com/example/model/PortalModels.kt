@@ -459,6 +459,9 @@ data class ChatMessage(
     val imageBase64: String = "",
     val imageFileName: String = "",
     val imageMimeType: String = "",
+    val audioBase64: String = "",
+    val audioDurationSec: Long = 0L,
+    val audioMimeType: String = "",
     val messageType: String = "CHAT",
     val announcementTitle: String = "",
     val announcementPriority: String = "",
@@ -467,6 +470,88 @@ data class ChatMessage(
 ) {
     val senderRoleEnum: UserRole get() = UserRole.fromRaw(senderRole)
     val hasImage: Boolean get() = imageBase64.isNotBlank()
+    val hasVoice: Boolean get() = audioBase64.isNotBlank()
     val isAnnouncement: Boolean get() = messageType.equals("ANNOUNCEMENT", ignoreCase = true)
+    val isVoice: Boolean get() = messageType.equals("VOICE", ignoreCase = true) || hasVoice
 }
 
+enum class ChatBackgroundPreset(val key: String, val label: String) {
+    DEFAULT("DEFAULT", "Classic"),
+    ROYAL_NAVY("ROYAL_NAVY", "Royal Navy"),
+    WARM_SAND("WARM_SAND", "Warm Sand"),
+    MINT_CALM("MINT_CALM", "Mint Calm"),
+    SUNSET_SOFT("SUNSET_SOFT", "Sunset"),
+    DARK_SLATE("DARK_SLATE", "Dark Slate"),
+    CUSTOM_IMAGE("CUSTOM_IMAGE", "Custom Photo");
+
+    companion object {
+        fun fromKey(key: String?): ChatBackgroundPreset =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChatPresence(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val role: String = UserRole.STUDENT.name,
+    val photoBase64: String = "",
+    val isOnline: Boolean = false,
+    val isTyping: Boolean = false,
+    @ServerTimestamp val lastSeenAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val roleEnum: UserRole get() = UserRole.fromRaw(role)
+
+    /** Considers a user online only if isOnline is true and last heartbeat was within 90 seconds. */
+    fun isEffectivelyOnline(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!isOnline) return false
+        val lastMs = lastSeenAt?.toDate()?.time ?: return false
+        return (nowMillis - lastMs) in -30_000L..90_000L
+    }
+
+    /** Considers typing active only if isTyping is true and updated within 12 seconds. */
+    fun isEffectivelyTyping(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!isTyping) return false
+        val updatedMs = updatedAt?.toDate()?.time ?: lastSeenAt?.toDate()?.time ?: return false
+        return (nowMillis - updatedMs) in -15_000L..12_000L
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChatSettings(
+    @DocumentId val id: String = "coaching",
+    val backgroundKey: String = ChatBackgroundPreset.DEFAULT.key,
+    val backgroundImageBase64: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val preset: ChatBackgroundPreset get() = ChatBackgroundPreset.fromKey(backgroundKey)
+}
+
+val CALENDAR_MONTH_NAMES = listOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+)
+
+fun formatFeeMonthLabel(monthIndex: Int, year: Int): String {
+    val safeMonth = monthIndex.coerceIn(0, 11)
+    return "${CALENDAR_MONTH_NAMES[safeMonth]} $year"
+}
+
+/** Matches labels like "Jan 2026", "January 2026", or "Jan-2026" to a (monthIndex 0..11, year) pair. */
+fun parseFeeMonthYear(rawLabel: String): Pair<Int, Int>? {
+    val normalized = rawLabel.trim().replace("-", " ").replace("/", " ")
+    val parts = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (parts.size < 2) return null
+    val year = parts.firstNotNullOfOrNull { p ->
+        p.toIntOrNull()?.takeIf { it in 2000..2100 }
+    } ?: return null
+    val monthToken = parts.firstOrNull { p -> p.any { it.isLetter() } }?.take(3)?.lowercase() ?: return null
+    val monthIndex = CALENDAR_MONTH_NAMES.indexOfFirst { it.lowercase() == monthToken }
+    if (monthIndex !in 0..11) return null
+    return monthIndex to year
+}

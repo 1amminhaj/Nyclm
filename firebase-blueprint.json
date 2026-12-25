@@ -215,13 +215,44 @@
         "imageBase64": { "type": "string" },
         "imageFileName": { "type": "string" },
         "imageMimeType": { "type": "string" },
-        "messageType": { "type": "string", "enum": ["CHAT", "ANNOUNCEMENT"] },
+        "audioBase64": { "type": "string" },
+        "audioDurationSec": { "type": "integer" },
+        "audioMimeType": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["CHAT", "ANNOUNCEMENT", "VOICE"] },
         "announcementTitle": { "type": "string" },
         "announcementPriority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
         "announcementCategory": { "type": "string", "enum": ["GENERAL", "EXAM", "HOLIDAY", "FEE", "BATCH"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomId", "senderUid", "senderName", "senderUniqueId", "senderRole", "createdAt"]
+    },
+    "ChatPresence": {
+      "title": "ChatPresence",
+      "description": "Coaching chat live online status, typing state, and small profile avatar thumbnail.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["STUDENT", "TEACHER", "ADMIN"] },
+        "photoBase64": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "isTyping": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "isOnline", "isTyping", "lastSeenAt", "updatedAt"]
+    },
+    "ChatSettings": {
+      "title": "ChatSettings",
+      "description": "Admin-managed Coaching Center group chat background wallpaper.",
+      "type": "object",
+      "properties": {
+        "backgroundKey": { "type": "string", "enum": ["DEFAULT", "ROYAL_NAVY", "WARM_SAND", "MINT_CALM", "SUNSET_SOFT", "DARK_SLATE", "CUSTOM_IMAGE"] },
+        "backgroundImageBase64": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backgroundKey", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -267,7 +298,15 @@
     },
     "/coachingMessages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Coaching Center group chat messages and shared images accessible to Coaching/Both students, Teachers, and Admin."
+      "description": "Coaching Center group chat messages, shared images, and voice notes accessible to Coaching/Both students, Teachers, and Admin."
+    },
+    "/chatPresence/{userId}": {
+      "schema": { "$ref": "#/entities/ChatPresence" },
+      "description": "Live online status, typing indicator, and avatar thumbnail for Coaching Chat members."
+    },
+    "/chatSettings/{roomId}": {
+      "schema": { "$ref": "#/entities/ChatSettings" },
+      "description": "Admin-controlled Coaching Chat background theme or custom wallpaper."
     }
   }
 }

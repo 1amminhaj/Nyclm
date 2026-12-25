@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,26 +45,36 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,30 +95,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import com.example.data.EncodedAudioResult
 import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
+import com.example.data.VoiceNoteRecorder
+import com.example.data.VoicePlaybackController
+import com.example.data.createPresenceAvatarThumbnail
+import com.example.data.formatAudioDuration
 import com.example.model.AnnouncementCategory
 import com.example.model.AnnouncementPriority
+import com.example.model.ChatBackgroundPreset
 import com.example.model.ChatMessage
+import com.example.model.ChatPresence
+import com.example.model.ChatSettings
 import com.example.model.TrackFilter
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.ui.components.Base64ImageView
+import com.example.ui.components.ChatWallpaperPickerDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.chatPresetBrush
+import com.example.ui.components.isDarkWallpaper
 import com.example.ui.theme.CrestGold
 import com.example.ui.theme.CrestGoldContainer
 import com.example.ui.theme.MissionEmerald
 import com.example.ui.theme.MissionEmeraldContainer
 import com.example.ui.theme.MissionEmeraldDark
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RoyalNavy
 import com.example.ui.theme.RoyalNavyContainer
-import com.example.ui.theme.RoyalNavyDark
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.SaffronAmberContainer
 import com.example.ui.theme.SaffronAmberDark
 import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusErrorContainer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -120,8 +149,13 @@ fun CoachingChatScreen(
     messages: List<ChatMessage>,
     isLoading: Boolean,
     errorMessage: String?,
-    onSendMessage: suspend (text: String, image: EncodedImageResult?) -> Result<Unit>,
+    presenceList: List<ChatPresence> = emptyList(),
+    chatSettings: ChatSettings = ChatSettings(),
+    allUsers: List<UserProfile> = emptyList(),
+    onSendMessage: suspend (text: String, image: EncodedImageResult?, audio: EncodedAudioResult?) -> Result<Unit>,
     onDeleteMessage: (ChatMessage) -> Unit,
+    onUpdatePresence: (isOnline: Boolean, isTyping: Boolean, avatarThumbnailBase64: String?) -> Unit = { _, _, _ -> },
+    onUpdateChatBackground: (preset: ChatBackgroundPreset, customImageBase64: String?) -> Unit = { _, _ -> },
     onPostAnnouncement: (
         title: String,
         body: String,
@@ -174,7 +208,136 @@ fun CoachingChatScreen(
     var previewMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var messageToDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var showAnnouncementDialog by remember { mutableStateOf(false) }
+    var showWallpaperDialog by remember { mutableStateOf(false) }
     var imageBytesToSave by remember { mutableStateOf<ByteArray?>(null) }
+
+    // Voice recorder & playback controller
+    val voiceRecorder = remember(context) { VoiceNoteRecorder(context) }
+    val voicePlayer = remember(context) { VoicePlaybackController(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableLongStateOf(0L) }
+    var playingMsgId by remember { mutableStateOf<String?>(null) }
+    var isAudioPlaying by remember { mutableStateOf(false) }
+    var audioPosMs by remember { mutableIntStateOf(0) }
+    var audioDurMs by remember { mutableIntStateOf(0) }
+
+    // Avatar lookup maps
+    var myAvatarThumb by remember(profile.photoBase64) { mutableStateOf<String?>(null) }
+    val presenceMap = remember(presenceList) {
+        presenceList.associateBy { it.userId.ifBlank { it.id } }
+    }
+    val userPhotoMap = remember(allUsers) {
+        allUsers.associate { it.userId to it.photoBase64 }
+    }
+
+    // Periodic clock for online/typing freshness
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(5_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val onlineMembers = remember(presenceList, nowMillis) {
+        presenceList.filter { it.isEffectivelyOnline(nowMillis) }
+    }
+    val typingOthers = remember(presenceList, nowMillis, profile.userId) {
+        presenceList.filter {
+            it.userId != profile.userId && it.isEffectivelyTyping(nowMillis)
+        }
+    }
+
+    // Compress avatar thumbnail once when profile photo changes
+    LaunchedEffect(profile.photoBase64) {
+        myAvatarThumb = createPresenceAvatarThumbnail(profile.photoBase64)
+        onUpdatePresence(true, draftText.isNotBlank(), myAvatarThumb)
+    }
+
+    // Presence online/offline lifecycle + heartbeat every 20s
+    DisposableEffect(profile.userId) {
+        onUpdatePresence(true, false, myAvatarThumb)
+        onDispose {
+            onUpdatePresence(false, false, null)
+            voiceRecorder.stopAndDiscard()
+            voicePlayer.stop()
+        }
+    }
+    LaunchedEffect(profile.userId, myAvatarThumb) {
+        while (isActive) {
+            delay(20_000L)
+            onUpdatePresence(true, draftText.isNotBlank(), myAvatarThumb)
+        }
+    }
+
+    // Typing indicator debounced updates
+    LaunchedEffect(draftText) {
+        if (draftText.isNotBlank()) {
+            onUpdatePresence(true, true, myAvatarThumb)
+            delay(4_000L)
+            onUpdatePresence(true, false, null)
+        } else {
+            onUpdatePresence(true, false, null)
+        }
+    }
+
+    // Voice recording timer (caps at 60s and auto-sends)
+    LaunchedEffect(isRecordingVoice) {
+        if (!isRecordingVoice) {
+            recordingSeconds = 0L
+            return@LaunchedEffect
+        }
+        recordingSeconds = 0L
+        while (isActive && isRecordingVoice) {
+            delay(1_000L)
+            recordingSeconds += 1L
+            if (recordingSeconds >= 60L) {
+                isRecordingVoice = false
+                scope.launch {
+                    isSending = true
+                    val res = voiceRecorder.stopAndEncode()
+                    res.onSuccess { audio ->
+                        onSendMessage("", null, audio)
+                    }.onFailure { err ->
+                        onMessage(err.localizedMessage ?: "Failed to save voice note.")
+                    }
+                    isSending = false
+                }
+            }
+        }
+    }
+
+    // Poll playback progress while audio is playing
+    LaunchedEffect(playingMsgId, isAudioPlaying) {
+        while (isActive && playingMsgId != null && isAudioPlaying) {
+            audioPosMs = voicePlayer.currentPositionMs()
+            val d = voicePlayer.currentDurationMs()
+            if (d > 0) audioDurMs = d
+            delay(250L)
+        }
+    }
+
+    val startVoiceRecording: () -> Unit = {
+        voicePlayer.stop()
+        playingMsgId = null
+        isAudioPlaying = false
+        voiceRecorder.startRecording()
+            .onSuccess { isRecordingVoice = true }
+            .onFailure { err ->
+                isRecordingVoice = false
+                onMessage(err.localizedMessage ?: "Unable to start microphone.")
+            }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            onMessage("Microphone permission is required to send voice messages.")
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -222,18 +385,21 @@ fun CoachingChatScreen(
         }
     }
 
+    val isDarkBg = chatSettings.isDarkWallpaper()
+    val defaultBg = MaterialTheme.colorScheme.background
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(defaultBg)
     ) {
-        // Coaching Chat Header Strip
+        // Coaching Chat Header Strip with Online Count, Typing Status & Admin Wallpaper Button
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 1.dp
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
@@ -244,12 +410,13 @@ fun CoachingChatScreen(
                             )
                         )
                     )
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -274,38 +441,124 @@ fun CoachingChatScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = if (messages.isEmpty()) "Students & Admin • Share doubts & photos"
-                            else "${messages.size} messages • Hold a message to delete",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    StatusPill(
-                        text = when (profile.roleEnum) {
-                            UserRole.ADMIN -> "ADMIN"
-                            UserRole.TEACHER -> "TEACHER"
-                            UserRole.STUDENT -> if (profile.trackEnum.includesComputer) "BOTH" else "COACHING"
-                        },
-                        containerColor = when (profile.roleEnum) {
-                            UserRole.ADMIN -> CrestGoldContainer
-                            UserRole.TEACHER -> MissionEmeraldContainer
-                            UserRole.STUDENT -> SaffronAmberContainer
-                        },
-                        contentColor = when (profile.roleEnum) {
-                            UserRole.ADMIN -> Color(0xFF5A3E00)
-                            UserRole.TEACHER -> MissionEmeraldDark
-                            UserRole.STUDENT -> SaffronAmberDark
+                        val typingText = when {
+                            typingOthers.size == 1 -> "${typingOthers.first().displayName} is typing…"
+                            typingOthers.size > 1 -> "${typingOthers.size} people typing…"
+                            else -> null
                         }
-                    )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (onlineMembers.isNotEmpty()) MissionEmerald else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(8.dp)
+                            ) {}
+                            Text(
+                                text = typingText ?: "${onlineMembers.size.coerceAtLeast(1)} online • ${messages.size} messages",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (typingText != null) FontWeight.Bold else FontWeight.Normal,
+                                color = if (typingText != null) MissionEmeraldDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (isAdmin) {
+                        IconButton(
+                            onClick = { showWallpaperDialog = true },
+                            modifier = Modifier.testTag("chat_wallpaper_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wallpaper,
+                                contentDescription = "Change chat background",
+                                tint = RoyalNavy
+                            )
+                        }
+                    } else {
+                        StatusPill(
+                            text = when (profile.roleEnum) {
+                                UserRole.TEACHER -> "TEACHER"
+                                else -> if (profile.trackEnum.includesComputer) "BOTH" else "COACHING"
+                            },
+                            containerColor = when (profile.roleEnum) {
+                                UserRole.TEACHER -> MissionEmeraldContainer
+                                else -> SaffronAmberContainer
+                            },
+                            contentColor = when (profile.roleEnum) {
+                                UserRole.TEACHER -> MissionEmeraldDark
+                                else -> SaffronAmberDark
+                            }
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                }
+
+                // Online Members Avatar Strip
+                if (onlineMembers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        onlineMembers.take(15).forEach { member ->
+                            val photo = member.photoBase64.ifBlank { userPhotoMap[member.userId].orEmpty() }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, MissionEmerald.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 3.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    ChatAvatar(
+                                        name = member.displayName,
+                                        role = member.roleEnum,
+                                        photoBase64 = photo,
+                                        isOnline = true,
+                                        sizeDp = 22
+                                    )
+                                    Text(
+                                        text = if (member.userId == profile.userId) "You" else member.displayName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Message List
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // Message List with Live Wallpaper Background
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(chatPresetBrush(chatSettings.preset, defaultBg))
+        ) {
+            if (chatSettings.preset == ChatBackgroundPreset.CUSTOM_IMAGE &&
+                chatSettings.backgroundImageBase64.isNotBlank()
+            ) {
+                Base64ImageView(
+                    base64 = chatSettings.backgroundImageBase64,
+                    contentDescription = "Chat background wallpaper",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                )
+            }
+
             when {
                 isLoading && messages.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -336,7 +589,7 @@ fun CoachingChatScreen(
                         EmptyStateCard(
                             icon = Icons.Rounded.Forum,
                             title = "Start the conversation",
-                            message = "Coaching Center students and Admin can chat here, ask homework doubts, and share notes or whiteboard photos."
+                            message = "Coaching Center students and Admin can chat, share photos, and send voice notes here."
                         )
                     }
                 }
@@ -346,7 +599,7 @@ fun CoachingChatScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("chat_message_list"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(
@@ -362,6 +615,13 @@ fun CoachingChatScreen(
 
                             val isMine = msg.senderUid == profile.userId
                             val canDelete = isMine || isAdmin
+                            val senderPresence = presenceMap[msg.senderUid]
+                            val senderPhoto = when {
+                                isMine && profile.photoBase64.isNotBlank() -> profile.photoBase64
+                                !senderPresence?.photoBase64.isNullOrBlank() -> senderPresence!!.photoBase64
+                                else -> userPhotoMap[msg.senderUid].orEmpty()
+                            }
+                            val senderOnline = senderPresence?.isEffectivelyOnline(nowMillis) == true
                             val showSenderHeader = !isMine && (
                                 index == 0 ||
                                     messages[index - 1].senderUid != msg.senderUid ||
@@ -372,16 +632,37 @@ fun CoachingChatScreen(
                                 ChatAnnouncementCard(
                                     message = msg,
                                     canDelete = canDelete,
-                                    onLongPressDelete = { if (canDelete) messageToDelete = msg }
+                                    onDeleteClick = { if (canDelete) messageToDelete = msg }
                                 )
                             } else {
                                 ChatMessageBubble(
                                     message = msg,
                                     isMine = isMine,
+                                    isDarkWallpaper = isDarkBg,
+                                    senderPhotoBase64 = senderPhoto,
+                                    senderIsOnline = senderOnline,
                                     showSenderHeader = showSenderHeader,
                                     canDelete = canDelete,
+                                    showAdminDeleteButton = isAdmin,
+                                    isThisPlaying = playingMsgId == msg.id && isAudioPlaying,
+                                    playbackProgress = if (playingMsgId == msg.id && audioDurMs > 0) {
+                                        (audioPosMs.toFloat() / audioDurMs.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f,
+                                    onToggleVoicePlay = {
+                                        voicePlayer.togglePlay(
+                                            messageId = msg.id,
+                                            audioBase64 = msg.audioBase64,
+                                            onStateChanged = { activeId, playing, posMs, durMs ->
+                                                playingMsgId = activeId
+                                                isAudioPlaying = playing
+                                                audioPosMs = posMs
+                                                audioDurMs = durMs
+                                            },
+                                            onError = onMessage
+                                        )
+                                    },
                                     onImageClick = { previewMessage = msg },
-                                    onLongPressDelete = { if (canDelete) messageToDelete = msg }
+                                    onDeleteClick = { if (canDelete) messageToDelete = msg }
                                 )
                             }
                         }
@@ -451,113 +732,236 @@ fun CoachingChatScreen(
             }
         }
 
-        // Composer Bar
+        // Composer Bar (Text / Image / Voice Note Recording)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 3.dp,
             shadowElevation = 6.dp
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (isStaff) {
+            if (isRecordingVoice) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     IconButton(
-                        onClick = { showAnnouncementDialog = true },
-                        enabled = !isSending,
-                        modifier = Modifier.testTag("chat_announce_button")
+                        onClick = {
+                            isRecordingVoice = false
+                            voiceRecorder.stopAndDiscard()
+                        },
+                        modifier = Modifier.testTag("chat_cancel_voice_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Campaign,
-                            contentDescription = "Post official announcement",
-                            tint = RoyalNavy,
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Cancel voice recording",
+                            tint = StatusError
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = StatusErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = StatusError,
+                                modifier = Modifier.size(10.dp)
+                            ) {}
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = StatusError,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Recording ${formatAudioDuration(recordingSeconds)} / 1:00",
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = StatusError
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            isRecordingVoice = false
+                            scope.launch {
+                                isSending = true
+                                val encoded = voiceRecorder.stopAndEncode()
+                                encoded.onSuccess { audio ->
+                                    onSendMessage("", null, audio)
+                                }.onFailure { err ->
+                                    onMessage(err.localizedMessage ?: "Voice note failed.")
+                                }
+                                isSending = false
+                            }
+                        },
+                        shape = CircleShape,
+                        color = MissionEmerald,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("chat_send_voice_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send voice message",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isStaff) {
+                        IconButton(
+                            onClick = { showAnnouncementDialog = true },
+                            enabled = !isSending,
+                            modifier = Modifier.testTag("chat_announce_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Campaign,
+                                contentDescription = "Post official announcement",
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isSending && !isProcessingImage,
+                        modifier = Modifier.testTag("chat_pick_image_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = "Share image",
+                            tint = SaffronAmber,
                             modifier = Modifier.size(25.dp)
                         )
                     }
-                }
-                IconButton(
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    enabled = !isSending && !isProcessingImage,
-                    modifier = Modifier.testTag("chat_pick_image_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AddPhotoAlternate,
-                        contentDescription = "Share image",
-                        tint = SaffronAmber,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
 
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { if (it.length <= 2000) draftText = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input"),
-                    placeholder = {
-                        Text(
-                            text = if (pendingImage != null) "Add a caption (optional)…"
-                            else "Message coaching group…",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { if (it.length <= 2000) draftText = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input"),
+                        placeholder = {
+                            Text(
+                                text = if (pendingImage != null) "Add a caption (optional)…"
+                                else "Message coaching group…",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        maxLines = 4,
+                        enabled = !isSending,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RoyalNavy,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                            focusedContainerColor = MaterialTheme.colorScheme.background,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.background
                         )
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    maxLines = 4,
-                    enabled = !isSending,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = RoyalNavy,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                        focusedContainerColor = MaterialTheme.colorScheme.background,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.background
                     )
-                )
 
-                val canSend = (draftText.isNotBlank() || pendingImage != null) && !isSending && !isProcessingImage
-                Surface(
-                    onClick = {
-                        if (!canSend) return@Surface
-                        val textToSend = draftText
-                        val imageToSend = pendingImage
-                        scope.launch {
-                            isSending = true
-                            val result = onSendMessage(textToSend, imageToSend)
-                            isSending = false
-                            result.onSuccess {
-                                draftText = ""
-                                pendingImage = null
+                    val hasTextOrImage = draftText.isNotBlank() || pendingImage != null
+                    if (hasTextOrImage) {
+                        Surface(
+                            onClick = {
+                                if (isSending || isProcessingImage) return@Surface
+                                val textToSend = draftText
+                                val imageToSend = pendingImage
+                                scope.launch {
+                                    isSending = true
+                                    val result = onSendMessage(textToSend, imageToSend, null)
+                                    isSending = false
+                                    result.onSuccess {
+                                        draftText = ""
+                                        pendingImage = null
+                                        onUpdatePresence(true, false, null)
+                                    }
+                                }
+                            },
+                            enabled = !isSending && !isProcessingImage,
+                            shape = CircleShape,
+                            color = RoyalNavy,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("chat_send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send message",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
-                    },
-                    enabled = canSend,
-                    shape = CircleShape,
-                    color = if (canSend) RoyalNavy else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("chat_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isSending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send message",
-                                tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
+                    } else {
+                        Surface(
+                            onClick = {
+                                if (isSending) return@Surface
+                                val hasMic = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasMic) {
+                                    startVoiceRecording()
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = !isSending,
+                            shape = CircleShape,
+                            color = SaffronAmber,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("chat_record_voice_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Record voice message",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -574,13 +978,21 @@ fun CoachingChatScreen(
             title = { Text("Delete message?") },
             text = {
                 Text(
-                    if (toDelete.hasImage && toDelete.text.isBlank()) "This shared image will be removed for everyone in Coaching Chat."
-                    else "This message will be permanently deleted for everyone in Coaching Chat."
+                    when {
+                        toDelete.hasVoice -> "This voice message will be permanently deleted for everyone in Coaching Chat."
+                        toDelete.hasImage && toDelete.text.isBlank() -> "This shared image will be removed for everyone in Coaching Chat."
+                        else -> "This message will be permanently deleted for everyone in Coaching Chat."
+                    }
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        if (playingMsgId == toDelete.id) {
+                            voicePlayer.stop()
+                            playingMsgId = null
+                            isAudioPlaying = false
+                        }
                         onDeleteMessage(toDelete)
                         if (previewMessage?.id == toDelete.id) previewMessage = null
                         messageToDelete = null
@@ -630,6 +1042,77 @@ fun CoachingChatScreen(
             defaultShareToChat = true
         )
     }
+
+    if (showWallpaperDialog && isAdmin) {
+        ChatWallpaperPickerDialog(
+            currentSettings = chatSettings,
+            onSelectPreset = { preset -> onUpdateChatBackground(preset, null) },
+            onSelectCustomImage = { base64 ->
+                onUpdateChatBackground(ChatBackgroundPreset.CUSTOM_IMAGE, base64)
+            },
+            onDismiss = { showWallpaperDialog = false },
+            onMessage = onMessage
+        )
+    }
+}
+
+@Composable
+private fun ChatAvatar(
+    name: String,
+    role: UserRole,
+    photoBase64: String,
+    isOnline: Boolean,
+    sizeDp: Int = 34
+) {
+    val avatarBg = when (role) {
+        UserRole.ADMIN -> CrestGoldContainer
+        UserRole.TEACHER -> MissionEmeraldContainer
+        UserRole.STUDENT -> SaffronAmberContainer
+    }
+    val avatarFg = when (role) {
+        UserRole.ADMIN -> Color(0xFF5A3E00)
+        UserRole.TEACHER -> MissionEmeraldDark
+        UserRole.STUDENT -> SaffronAmberDark
+    }
+    Box(modifier = Modifier.size(sizeDp.dp)) {
+        if (photoBase64.isNotBlank()) {
+            Base64ImageView(
+                base64 = photoBase64,
+                contentDescription = "$name profile picture",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+            )
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                shape = CircleShape,
+                color = avatarBg
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    val initials = name.split(" ").filter { it.isNotBlank() }
+                        .take(2).joinToString("") { it.first().uppercase() }.ifBlank { "NY" }
+                    Text(
+                        text = initials,
+                        style = if (sizeDp <= 24) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                        color = avatarFg,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        if (isOnline && sizeDp >= 28) {
+            Surface(
+                shape = CircleShape,
+                color = MissionEmerald,
+                border = BorderStroke(1.5.dp, Color.White),
+                modifier = Modifier
+                    .size(10.dp)
+                    .align(Alignment.BottomEnd)
+            ) {}
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -637,12 +1120,12 @@ fun CoachingChatScreen(
 private fun ChatAnnouncementCard(
     message: ChatMessage,
     canDelete: Boolean,
-    onLongPressDelete: () -> Unit
+    onDeleteClick: () -> Unit
 ) {
     val isUrgent = message.announcementPriority.equals("URGENT", ignoreCase = true)
     val accent = if (isUrgent) StatusError else RoyalNavy
-    val container = if (isUrgent) com.example.ui.theme.StatusErrorContainer.copy(alpha = 0.5f)
-    else RoyalNavyContainer.copy(alpha = 0.6f)
+    val container = if (isUrgent) StatusErrorContainer.copy(alpha = 0.85f)
+    else RoyalNavyContainer.copy(alpha = 0.9f)
     val categoryLabel = message.announcementCategory.takeIf { it.isNotBlank() }?.let {
         AnnouncementCategory.fromRaw(it).label
     } ?: "Notice"
@@ -654,7 +1137,7 @@ private fun ChatAnnouncementCard(
             .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 onClick = {},
-                onLongClick = { if (canDelete) onLongPressDelete() }
+                onLongClick = { if (canDelete) onDeleteClick() }
             ),
         shape = RoundedCornerShape(18.dp),
         color = container,
@@ -671,7 +1154,8 @@ private fun ChatAnnouncementCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = if (isUrgent) Icons.Rounded.NotificationsActive else Icons.Rounded.Campaign,
@@ -680,16 +1164,29 @@ private fun ChatAnnouncementCard(
                         modifier = Modifier.size(18.dp)
                     )
                     StatusPill(
-                        text = if (isUrgent) "URGENT ANNOUNCEMENT" else "ANNOUNCEMENT",
+                        text = if (isUrgent) "URGENT" else "ANNOUNCEMENT",
                         containerColor = accent,
                         contentColor = Color.White
                     )
+                    StatusPill(
+                        text = categoryLabel,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = accent
+                    )
                 }
-                StatusPill(
-                    text = categoryLabel,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = accent
-                )
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier.testTag("chat_delete_announcement_${message.id}")
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete announcement",
+                            tint = StatusError,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
             if (message.announcementTitle.isNotBlank()) {
                 Text(
@@ -731,10 +1228,17 @@ private fun ChatAnnouncementCard(
 private fun ChatMessageBubble(
     message: ChatMessage,
     isMine: Boolean,
+    isDarkWallpaper: Boolean,
+    senderPhotoBase64: String,
+    senderIsOnline: Boolean,
     showSenderHeader: Boolean,
     canDelete: Boolean,
+    showAdminDeleteButton: Boolean,
+    isThisPlaying: Boolean,
+    playbackProgress: Float,
+    onToggleVoicePlay: () -> Unit,
     onImageClick: () -> Unit,
-    onLongPressDelete: () -> Unit
+    onDeleteClick: () -> Unit
 ) {
     val role = message.senderRoleEnum
     val isSenderAdmin = role == UserRole.ADMIN
@@ -752,7 +1256,7 @@ private fun ChatMessageBubble(
     }
     val bubbleBorder = when {
         isMine -> null
-        isSenderAdmin -> BorderStroke(1.25.dp, CrestGold.copy(alpha = 0.8f))
+        isSenderAdmin -> BorderStroke(1.25.dp, CrestGold.copy(alpha = 0.85f))
         isSenderTeacher -> BorderStroke(1.dp, MissionEmerald.copy(alpha = 0.65f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
     }
@@ -762,42 +1266,35 @@ private fun ChatMessageBubble(
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom
     ) {
-        if (!isMine) {
-            if (showSenderHeader) {
-                val avatarBg = when (role) {
-                    UserRole.ADMIN -> CrestGoldContainer
-                    UserRole.TEACHER -> MissionEmeraldContainer
-                    UserRole.STUDENT -> SaffronAmberContainer
-                }
-                val avatarFg = when (role) {
-                    UserRole.ADMIN -> Color(0xFF5A3E00)
-                    UserRole.TEACHER -> MissionEmeraldDark
-                    UserRole.STUDENT -> SaffronAmberDark
-                }
-                Surface(
-                    modifier = Modifier.size(32.dp),
-                    shape = CircleShape,
-                    color = avatarBg
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val initials = message.senderName.split(" ").filter { it.isNotBlank() }
-                            .take(2).joinToString("") { it.first().uppercase() }.ifBlank { "NY" }
-                        Text(
-                            text = initials,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = avatarFg,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            } else {
-                Spacer(Modifier.width(32.dp))
+        // Delete button positioned neatly beside my message for Admin
+        if (isMine && canDelete && showAdminDeleteButton) {
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.testTag("chat_delete_msg_${message.id}")
+            ) {
+                Icon(
+                    Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete message",
+                    tint = if (isDarkWallpaper) Color(0xFFFFB4AB) else StatusError.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            Spacer(Modifier.width(8.dp))
+        }
+
+        if (!isMine) {
+            // Always show sender profile picture next to their messages
+            ChatAvatar(
+                name = message.senderName,
+                role = role,
+                photoBase64 = senderPhotoBase64,
+                isOnline = senderIsOnline,
+                sizeDp = 34
+            )
+            Spacer(Modifier.width(7.dp))
         }
 
         Column(
-            modifier = Modifier.widthIn(max = 290.dp),
+            modifier = Modifier.widthIn(max = 264.dp),
             horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
         ) {
             if (showSenderHeader && !isMine) {
@@ -810,7 +1307,7 @@ private fun ChatMessageBubble(
                         text = message.senderName,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = if (isDarkWallpaper) Color.White else MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -831,7 +1328,7 @@ private fun ChatMessageBubble(
                             Text(
                                 text = message.senderCourse,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isDarkWallpaper) Color(0xFFD6E2FF) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -845,18 +1342,18 @@ private fun ChatMessageBubble(
                 color = bubbleColor,
                 border = bubbleBorder,
                 tonalElevation = if (isMine) 0.dp else 1.dp,
-                shadowElevation = 1.dp,
+                shadowElevation = 2.dp,
                 modifier = Modifier
                     .clip(bubbleShape)
                     .combinedClickable(
                         onClick = { if (message.hasImage) onImageClick() },
-                        onLongClick = { if (canDelete) onLongPressDelete() }
+                        onLongClick = { if (canDelete) onDeleteClick() }
                     )
             ) {
                 Column(
                     modifier = Modifier.padding(
-                        horizontal = if (message.hasImage && message.text.isBlank()) 4.dp else 10.dp,
-                        vertical = if (message.hasImage && message.text.isBlank()) 4.dp else 8.dp
+                        horizontal = if (message.hasImage && message.text.isBlank() && !message.hasVoice) 4.dp else 10.dp,
+                        vertical = if (message.hasImage && message.text.isBlank() && !message.hasVoice) 4.dp else 8.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -876,6 +1373,66 @@ private fun ChatMessageBubble(
                             )
                         }
                     }
+
+                    if (message.hasVoice) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(min = 190.dp)
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = onToggleVoicePlay,
+                                shape = CircleShape,
+                                color = if (isMine) Color.White.copy(alpha = 0.2f) else RoyalNavy.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .testTag("chat_voice_play_${message.id}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isThisPlaying) "Pause voice message" else "Play voice message",
+                                        tint = if (isMine) Color.White else RoyalNavy,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = { if (isThisPlaying || playbackProgress > 0f) playbackProgress else 0f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = if (isMine) SaffronAmber else RoyalNavy,
+                                    trackColor = if (isMine) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Voice note",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMine) Color(0xFFD5E1FF) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatAudioDuration(message.audioDurationSec),
+                                        fontFamily = MonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMine) Color.White else RoyalNavy
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (message.text.isNotBlank()) {
                         Text(
                             text = message.text,
@@ -888,8 +1445,8 @@ private fun ChatMessageBubble(
                         modifier = Modifier
                             .align(Alignment.End)
                             .padding(
-                                end = if (message.hasImage && message.text.isBlank()) 6.dp else 0.dp,
-                                bottom = if (message.hasImage && message.text.isBlank()) 2.dp else 0.dp
+                                end = if (message.hasImage && message.text.isBlank() && !message.hasVoice) 6.dp else 0.dp,
+                                bottom = if (message.hasImage && message.text.isBlank() && !message.hasVoice) 2.dp else 0.dp
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -902,6 +1459,33 @@ private fun ChatMessageBubble(
                     }
                 }
             }
+        }
+
+        // Visible Admin delete icon on every other user's message, voice note, or image
+        if (!isMine && canDelete && showAdminDeleteButton) {
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.testTag("chat_delete_msg_${message.id}")
+            ) {
+                Icon(
+                    Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete message",
+                    tint = if (isDarkWallpaper) Color(0xFFFFB4AB) else StatusError.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Show my own profile picture on the right side too
+        if (isMine) {
+            Spacer(Modifier.width(7.dp))
+            ChatAvatar(
+                name = message.senderName,
+                role = role,
+                photoBase64 = senderPhotoBase64,
+                isOnline = true,
+                sizeDp = 30
+            )
         }
     }
 }
@@ -916,7 +1500,7 @@ private fun DaySeparatorChip(label: String) {
     ) {
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         ) {
             Text(
@@ -983,7 +1567,6 @@ private fun ChatImageViewerDialog(
                 )
             }
 
-            // Top action bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1037,7 +1620,6 @@ private fun ChatImageViewerDialog(
                 }
             }
 
-            // Optional caption footer
             if (message.text.isNotBlank()) {
                 Surface(
                     modifier = Modifier

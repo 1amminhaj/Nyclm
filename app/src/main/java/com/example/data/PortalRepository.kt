@@ -13,6 +13,8 @@ import com.example.model.BOOTSTRAPPED_ADMIN_EMAIL
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
 import com.example.model.ChatMessage
+import com.example.model.ChatPresence
+import com.example.model.ChatSettings
 import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
@@ -1245,6 +1247,7 @@ class PortalRepository(private val db: FirebaseFirestore) {
             val uid = requireUserId()
             val cleanedRef = transactionRef.trim().take(120)
             val safeRef = when {
+                method == PaymentMethod.CASH -> cleanedRef.ifBlank { "CASH-AT-COUNTER" }
                 cleanedRef.length >= 4 -> cleanedRef
                 screenshot != null -> "SCREENSHOT-ATTACHED"
                 else -> error("Enter a valid transaction / UTR reference ID or attach a payment screenshot.")
@@ -1350,6 +1353,82 @@ class PortalRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun setFeeMonthStatus(
+        student: UserProfile,
+        existingFee: FeePayment?,
+        title: String,
+        monthLabel: String,
+        amountInr: Long,
+        markPaid: Boolean,
+        method: PaymentMethod = if (markPaid) PaymentMethod.CASH else PaymentMethod.NONE
+    ): Result<Unit> {
+        var docPath = "fees"
+        return try {
+            requireUserId()
+            val safeAmount = amountInr.coerceIn(1L, 500000L)
+            val safeTitle = title.trim().ifBlank { "Monthly Tuition Fee" }.take(120)
+            val safeMonth = monthLabel.trim().ifBlank { "Jan 2026" }.take(40)
+            val effectiveMethod = if (markPaid) {
+                if (method == PaymentMethod.NONE) PaymentMethod.CASH else method
+            } else {
+                PaymentMethod.NONE
+            }
+            val receipt = if (markPaid) {
+                existingFee?.receiptNo?.ifBlank { generateReceiptNumber() } ?: generateReceiptNumber()
+            } else {
+                ""
+            }
+            val refText = when {
+                markPaid && effectiveMethod == PaymentMethod.CASH -> "CASH-RECEIVED"
+                markPaid && !existingFee?.transactionRef.isNullOrBlank() -> existingFee!!.transactionRef
+                markPaid -> "VERIFIED-BY-ADMIN"
+                else -> ""
+            }
+
+            if (existingFee != null) {
+                val ref = db.collection("fees").document(existingFee.id)
+                docPath = ref.path
+                ref.update(
+                    mapOf(
+                        "title" to safeTitle,
+                        "monthLabel" to safeMonth,
+                        "amountInr" to safeAmount,
+                        "status" to if (markPaid) FeeStatus.PAID.name else FeeStatus.DUE.name,
+                        "paymentMethod" to effectiveMethod.name,
+                        "receiptNo" to receipt,
+                        "transactionRef" to refText,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val ref = db.collection("fees").document()
+                docPath = ref.path
+                val payload = mutableMapOf<String, Any>(
+                    "studentUid" to student.userId,
+                    "studentUniqueId" to student.uniqueId,
+                    "studentName" to student.displayName.take(100),
+                    "track" to student.trackEnum.name,
+                    "title" to safeTitle,
+                    "monthLabel" to safeMonth,
+                    "amountInr" to safeAmount,
+                    "status" to if (markPaid) FeeStatus.PAID.name else FeeStatus.DUE.name,
+                    "paymentMethod" to effectiveMethod.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (receipt.isNotBlank()) payload["receiptNo"] = receipt
+                if (refText.isNotBlank()) payload["transactionRef"] = refText
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // --- CERTIFICATES ---
 
     fun observeCertificates(isStaff: Boolean): Flow<List<CertificateRecord>> = flow {
@@ -1426,14 +1505,15 @@ class PortalRepository(private val db: FirebaseFirestore) {
     suspend fun sendCoachingMessage(
         sender: UserProfile,
         text: String,
-        image: EncodedImageResult? = null
+        image: EncodedImageResult? = null,
+        audio: EncodedAudioResult? = null
     ): Result<Unit> {
         var docPath = "coachingMessages"
         return try {
             val uid = requireUserId()
             val cleanText = text.trim().take(2000)
-            require(cleanText.isNotEmpty() || image != null) {
-                "Type a message or pick an image to send."
+            require(cleanText.isNotEmpty() || image != null || audio != null) {
+                "Type a message, pick an image, or record a voice note to send."
             }
             val ref = db.collection("coachingMessages").document()
             docPath = ref.path
@@ -1443,6 +1523,7 @@ class PortalRepository(private val db: FirebaseFirestore) {
                 "senderName" to sender.displayName.trim().ifBlank { "Member" }.take(100),
                 "senderUniqueId" to sender.uniqueId.take(40),
                 "senderRole" to sender.roleEnum.name,
+                "messageType" to if (audio != null) "VOICE" else "CHAT",
                 "createdAt" to FieldValue.serverTimestamp()
             )
             sender.courseOrClass.trim().take(80).takeIf { it.isNotEmpty() }?.let {
@@ -1455,6 +1536,11 @@ class PortalRepository(private val db: FirebaseFirestore) {
                 payload["imageBase64"] = image.base64
                 payload["imageFileName"] = image.fileName.take(180)
                 payload["imageMimeType"] = image.mimeType.take(100)
+            }
+            if (audio != null) {
+                payload["audioBase64"] = audio.base64
+                payload["audioDurationSec"] = audio.durationSec.coerceIn(0L, 120L)
+                payload["audioMimeType"] = audio.mimeType.take(100)
             }
             ref.set(payload).await()
             Result.success(Unit)
@@ -1477,6 +1563,99 @@ class PortalRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- COACHING CHAT PRESENCE (ONLINE / TYPING / AVATAR THUMBNAIL) ---
+
+    fun observeChatPresence(): Flow<List<ChatPresence>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("chatPresence")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ChatPresence::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .handleFlowErrors(OperationType.LIST, "chatPresence", uid)
+        )
+    }
+
+    suspend fun updateMyChatPresence(
+        profile: UserProfile,
+        isOnline: Boolean,
+        isTyping: Boolean,
+        avatarThumbnailBase64: String? = null
+    ): Result<Unit> {
+        var docPath = "chatPresence"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("chatPresence").document(uid)
+            docPath = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "displayName" to profile.displayName.trim().ifBlank { "Member" }.take(100),
+                "role" to profile.roleEnum.name,
+                "isOnline" to isOnline,
+                "isTyping" to (isOnline && isTyping),
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (avatarThumbnailBase64 != null && avatarThumbnailBase64.length <= 60_000) {
+                payload["photoBase64"] = avatarThumbnailBase64
+            }
+            ref.set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- COACHING CHAT SETTINGS (ADMIN WALLPAPER) ---
+
+    fun observeChatSettings(): Flow<ChatSettings> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("chatSettings").document("coaching")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(ChatSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: ChatSettings()
+                    } else {
+                        ChatSettings()
+                    }
+                }
+                .handleFlowErrors(OperationType.GET, "chatSettings/coaching", uid)
+        )
+    }
+
+    suspend fun updateChatBackground(
+        backgroundKey: String,
+        imageBase64: String? = null
+    ): Result<Unit> {
+        val docPath = "chatSettings/coaching"
+        return try {
+            val uid = requireUserId()
+            val payload = mutableMapOf<String, Any>(
+                "backgroundKey" to backgroundKey,
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (imageBase64 != null) {
+                payload["backgroundImageBase64"] = imageBase64.take(450_000)
+            } else {
+                payload["backgroundImageBase64"] = ""
+            }
+            db.collection("chatSettings").document("coaching").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

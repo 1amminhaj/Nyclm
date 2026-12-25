@@ -3,6 +3,7 @@ package com.example.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CopiedLocalFile
+import com.example.data.EncodedAudioResult
 import com.example.data.EncodedImageResult
 import com.example.data.PortalRepository
 import com.example.data.PreparedUploadFile
@@ -15,7 +16,10 @@ import com.example.model.AttendanceRecord
 import com.example.model.AttendanceStatus
 import com.example.model.CenterTrack
 import com.example.model.CertificateRecord
+import com.example.model.ChatBackgroundPreset
 import com.example.model.ChatMessage
+import com.example.model.ChatPresence
+import com.example.model.ChatSettings
 import com.example.model.DocStatus
 import com.example.model.DocType
 import com.example.model.FeePayment
@@ -161,6 +165,16 @@ class PortalViewModel(
         hasCoachingChatAccessFlow.flatMapLatest { allowed ->
             if (allowed) repository.observeCoachingMessages() else flowOf(emptyList())
         }.asUiStateFlow("Unable to load coaching chat.")
+
+    val chatPresenceState: StateFlow<UiState<List<ChatPresence>>> =
+        hasCoachingChatAccessFlow.flatMapLatest { allowed ->
+            if (allowed) repository.observeChatPresence() else flowOf(emptyList())
+        }.asUiStateFlow("Unable to load online status.")
+
+    val chatSettingsState: StateFlow<UiState<ChatSettings>> =
+        hasCoachingChatAccessFlow.flatMapLatest { allowed ->
+            if (allowed) repository.observeChatSettings() else flowOf(ChatSettings())
+        }.asUiStateFlow("Unable to load chat wallpaper.")
 
     // Admin/Teacher selected student document inspection
     private val _inspectedStudentUid = MutableStateFlow<String?>(null)
@@ -509,8 +523,27 @@ class PortalViewModel(
     }
 
     fun verifyFeePayment(fee: FeePayment, markPaid: Boolean) {
-        runMutation(if (markPaid) "Payment verified & receipt issued." else "Marked back to Due.") {
+        runMutation(if (markPaid) "Payment verified & receipt issued." else "Marked back to Due (Unpaid).") {
             repository.verifyFeePayment(fee, markPaid)
+        }
+    }
+
+    fun setFeeMonthStatus(
+        student: UserProfile,
+        existingFee: FeePayment?,
+        title: String,
+        monthLabel: String,
+        amountInr: Long,
+        markPaid: Boolean,
+        method: PaymentMethod = if (markPaid) PaymentMethod.CASH else PaymentMethod.NONE
+    ) {
+        val statusText = when {
+            markPaid && method == PaymentMethod.CASH -> "$monthLabel marked Paid (Cash)!"
+            markPaid -> "$monthLabel marked Paid (${method.label})!"
+            else -> "$monthLabel marked Unpaid (Due)."
+        }
+        runMutation(statusText) {
+            repository.setFeeMonthStatus(student, existingFee, title, monthLabel, amountInr, markPaid, method)
         }
     }
 
@@ -530,9 +563,10 @@ class PortalViewModel(
     suspend fun sendCoachingMessage(
         sender: UserProfile,
         text: String,
-        image: EncodedImageResult?
+        image: EncodedImageResult?,
+        audio: EncodedAudioResult? = null
     ): Result<Unit> {
-        val result = repository.sendCoachingMessage(sender, text, image)
+        val result = repository.sendCoachingMessage(sender, text, image, audio)
         result.onFailure { err ->
             _messages.tryEmit(friendlyFirestoreMessage(err, err.localizedMessage ?: "Failed to send message."))
         }
@@ -542,6 +576,26 @@ class PortalViewModel(
     fun deleteCoachingMessage(message: ChatMessage) {
         runMutation("Message deleted.") {
             repository.deleteCoachingMessage(message.id)
+        }
+    }
+
+    fun updateMyChatPresence(
+        profile: UserProfile,
+        isOnline: Boolean,
+        isTyping: Boolean,
+        avatarThumbnailBase64: String? = null
+    ) {
+        viewModelScope.launch {
+            repository.updateMyChatPresence(profile, isOnline, isTyping, avatarThumbnailBase64)
+        }
+    }
+
+    fun updateChatBackground(preset: ChatBackgroundPreset, customImageBase64: String? = null) {
+        runMutation(
+            if (preset == ChatBackgroundPreset.CUSTOM_IMAGE) "Chat wallpaper photo updated!"
+            else "Chat background set to ${preset.label}!"
+        ) {
+            repository.updateChatBackground(preset.key, customImageBase64)
         }
     }
 }

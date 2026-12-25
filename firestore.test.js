@@ -1113,4 +1113,170 @@ test("Coaching chat: restricts access to Coaching/Both students & staff, validat
   await assertSucceeds(adminDb().collection("coachingMessages").doc("msg_2").delete());
 });
 
+test("Voice messages, chatPresence, chatSettings wallpaper, and cash fee payments", async () => {
+  const now = pastDate();
+  const compStudentUid = "voice_comp_only";
+  const coachStudentUid = "voice_coach";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(compStudentUid).set({
+      userId: compStudentUid,
+      uniqueId: "NYC-2026-V001",
+      displayName: "Comp Only",
+      email: "vcomp@example.com",
+      role: "STUDENT",
+      track: "COMPUTER",
+      courseOrClass: "ADCA",
+      batch: "Morning 8 AM",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(coachStudentUid).set({
+      userId: coachStudentUid,
+      uniqueId: "CCH-2026-V002",
+      displayName: "Coach Voice",
+      email: "vcoach@example.com",
+      role: "STUDENT",
+      track: "COACHING",
+      courseOrClass: "Class 10",
+      batch: "Evening 5 PM",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const compStudent = testEnv.authenticatedContext(compStudentUid).firestore();
+  const coachStudent = testEnv.authenticatedContext(coachStudentUid).firestore();
+
+  // Coaching student can send valid voice message
+  await assertSucceeds(
+    coachStudent.collection("coachingMessages").doc("msg_voice_1").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Voice",
+      senderUniqueId: "CCH-2026-V002",
+      senderRole: "STUDENT",
+      messageType: "VOICE",
+      audioBase64: "AAAAIGZ0eXBNNEEg",
+      audioDurationSec: 8,
+      audioMimeType: "audio/mp4",
+      createdAt: now,
+    })
+  );
+
+  // Oversized voice note rejected (> 450000 chars)
+  await assertFails(
+    coachStudent.collection("coachingMessages").doc("msg_voice_big").set({
+      roomId: "coaching",
+      senderUid: coachStudentUid,
+      senderName: "Coach Voice",
+      senderUniqueId: "CCH-2026-V002",
+      senderRole: "STUDENT",
+      messageType: "VOICE",
+      audioBase64: "A".repeat(450001),
+      audioDurationSec: 30,
+      audioMimeType: "audio/mp4",
+      createdAt: now,
+    })
+  );
+
+  // Admin can delete any user's voice message
+  await assertSucceeds(adminDb().collection("coachingMessages").doc("msg_voice_1").delete());
+
+  // chatPresence: Computer-only denied; Coaching allowed for self only
+  await assertFails(compStudent.collection("chatPresence").get());
+  await assertFails(
+    compStudent.collection("chatPresence").doc(compStudentUid).set({
+      userId: compStudentUid,
+      displayName: "Comp Only",
+      role: "STUDENT",
+      isOnline: true,
+      isTyping: false,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    coachStudent.collection("chatPresence").doc(coachStudentUid).set({
+      userId: coachStudentUid,
+      displayName: "Coach Voice",
+      role: "STUDENT",
+      photoBase64: "dGh1bWI=",
+      isOnline: true,
+      isTyping: true,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+  );
+  // Cannot spoof another user's presence doc
+  await assertFails(
+    coachStudent.collection("chatPresence").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      displayName: "Fake Admin",
+      role: "ADMIN",
+      isOnline: true,
+      isTyping: false,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(coachStudent.collection("chatPresence").get());
+
+  // chatSettings/coaching: Admin sets background, Coaching reads, Student/Computer write denied
+  await assertFails(
+    coachStudent.collection("chatSettings").doc("coaching").set({
+      backgroundKey: "ROYAL_NAVY",
+      backgroundImageBase64: "",
+      updatedByUid: coachStudentUid,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb().collection("chatSettings").doc("coaching").set({
+      backgroundKey: "ROYAL_NAVY",
+      backgroundImageBase64: "",
+      updatedByUid: ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(coachStudent.collection("chatSettings").doc("coaching").get());
+  await assertFails(compStudent.collection("chatSettings").doc("coaching").get());
+
+  // Cash payment flow: student submits CASH pending; Admin marks PAID (CASH) and back to DUE (Unpaid)
+  await assertSucceeds(
+    coachStudent.collection("fees").doc("fee_cash_jan").set({
+      studentUid: coachStudentUid,
+      studentUniqueId: "CCH-2026-V002",
+      studentName: "Coach Voice",
+      track: "COACHING",
+      title: "Monthly Tuition Fee",
+      monthLabel: "Jan 2026",
+      amountInr: 700,
+      status: "PENDING_VERIFICATION",
+      paymentMethod: "CASH",
+      transactionRef: "CASH-AT-COUNTER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb().collection("fees").doc("fee_cash_jan").update({
+      status: "PAID",
+      paymentMethod: "CASH",
+      receiptNo: "RCP-2026-9999",
+      transactionRef: "CASH-RECEIVED",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    adminDb().collection("fees").doc("fee_cash_jan").update({
+      status: "DUE",
+      paymentMethod: "NONE",
+      receiptNo: "",
+      transactionRef: "",
+      updatedAt: pastDate(200),
+    })
+  );
+});
 

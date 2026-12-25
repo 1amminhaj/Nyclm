@@ -96,6 +96,7 @@ import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.ui.components.Base64ImageView
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FeeCalendarCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
 import com.example.ui.components.TrackFilterBar
@@ -113,6 +114,7 @@ import com.example.ui.theme.SaffronAmberDark
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorContainer
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -167,7 +169,10 @@ fun CampusScreen(
     }
 
     var payDialogTarget by remember { mutableStateOf<FeePayment?>(null) }
+    var payPrefillMonth by remember { mutableStateOf<String?>(null) }
     var showNewFeeDialog by remember { mutableStateOf(false) }
+    var feeCalendarYear by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.YEAR)) }
+    var receiptPreviewFee by remember { mutableStateOf<FeePayment?>(null) }
     var showNoticeDialog by remember { mutableStateOf(false) }
     var editNoticeTarget by remember { mutableStateOf<Announcement?>(null) }
     var deleteNoticeTarget by remember { mutableStateOf<Announcement?>(null) }
@@ -399,7 +404,11 @@ fun CampusScreen(
                                         }
                                     }
                                     Button(
-                                        onClick = { showNewFeeDialog = true },
+                                        onClick = {
+                                            payPrefillMonth = null
+                                            payDialogTarget = null
+                                            showNewFeeDialog = true
+                                        },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = RoyalNavyDark),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -407,10 +416,39 @@ fun CampusScreen(
                                     ) {
                                         Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Pay via UPI & Send Screenshot")
+                                        Text("Pay Fees (UPI / Cash)")
                                     }
                                 }
                             }
+                        }
+
+                        // Polished 12-Month Calendar Fee View (Green = Paid, Red = Unpaid, Amber = Pending)
+                        item {
+                            FeeCalendarCard(
+                                title = "Monthly Fee Calendar",
+                                subtitle = "Tap any month to pay or view receipt",
+                                fees = if (isStaff) fees.filter { it.studentUid == profile.userId } else fees,
+                                selectedYear = feeCalendarYear,
+                                onYearChange = { feeCalendarYear = it },
+                                onMonthClick = { _, monthLabel, existing ->
+                                    when (existing?.statusEnum) {
+                                        FeeStatus.PAID -> receiptPreviewFee = existing
+                                        FeeStatus.PENDING_VERIFICATION -> {
+                                            onMessage("$monthLabel is awaiting admin verification (${existing.methodEnum.label}).")
+                                        }
+                                        FeeStatus.DUE -> {
+                                            payPrefillMonth = null
+                                            payDialogTarget = existing
+                                            showNewFeeDialog = false
+                                        }
+                                        null -> {
+                                            payDialogTarget = null
+                                            payPrefillMonth = monthLabel
+                                            showNewFeeDialog = true
+                                        }
+                                    }
+                                }
+                            )
                         }
 
                         if (fees.isEmpty()) {
@@ -418,15 +456,25 @@ fun CampusScreen(
                                 EmptyStateCard(
                                     icon = Icons.Rounded.ReceiptLong,
                                     title = "No payment history yet",
-                                    message = "Submit an online tuition fee payment or check back when your monthly fee due is posted."
+                                    message = "Tap any month in the calendar above to pay via UPI, Card, Net Banking, or Cash at counter."
                                 )
                             }
                         } else {
+                            item {
+                                Text(
+                                    "Payment History & Dues",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
                             items(fees, key = { it.id }) { fee ->
                                 FeeItemCard(
                                     fee = fee,
                                     showStudent = isStaff,
-                                    onPayDue = { payDialogTarget = fee }
+                                    onPayDue = {
+                                        payPrefillMonth = null
+                                        payDialogTarget = fee
+                                    }
                                 )
                             }
                         }
@@ -550,18 +598,45 @@ fun CampusScreen(
     if (showNewFeeDialog || payDialogTarget != null) {
         PayTuitionFeeDialog(
             existingDue = payDialogTarget,
+            initialMonthLabel = payPrefillMonth,
             studentName = profile.displayName,
             studentUniqueId = profile.uniqueId,
             onDismiss = {
                 showNewFeeDialog = false
                 payDialogTarget = null
+                payPrefillMonth = null
             },
             onSubmit = { title, month, amount, method, txRef, screenshot ->
                 onSubmitFeePayment(payDialogTarget, title, month, amount, method, txRef, screenshot)
                 showNewFeeDialog = false
                 payDialogTarget = null
+                payPrefillMonth = null
             },
             onMessage = onMessage
+        )
+    }
+
+    receiptPreviewFee?.let { paidFee ->
+        AlertDialog(
+            onDismissRequest = { receiptPreviewFee = null },
+            icon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MissionEmerald) },
+            title = { Text("Fee Paid — ${paidFee.monthLabel}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(paidFee.title, style = MaterialTheme.typography.titleSmall)
+                    Text("Amount: ₹${paidFee.amountInr}", fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = MissionEmeraldDark)
+                    Text("Method: ${paidFee.methodEnum.label}", style = MaterialTheme.typography.bodySmall)
+                    if (paidFee.receiptNo.isNotBlank()) {
+                        Text("Receipt No: ${paidFee.receiptNo}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (paidFee.transactionRef.isNotBlank()) {
+                        Text("Ref: ${paidFee.transactionRef}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { receiptPreviewFee = null }) { Text("Close") }
+            }
         )
     }
 
@@ -740,13 +815,18 @@ private fun FeeItemCard(
     val (bg, fg) = when (fee.statusEnum) {
         FeeStatus.PAID -> MissionEmeraldContainer to MissionEmeraldDark
         FeeStatus.PENDING_VERIFICATION -> CrestGoldContainer to Color(0xFF5A3E00)
-        FeeStatus.DUE -> SaffronAmberContainer to SaffronAmberDark
+        FeeStatus.DUE -> StatusErrorContainer to StatusError
+    }
+    val borderAccent = when (fee.statusEnum) {
+        FeeStatus.PAID -> MissionEmerald.copy(alpha = 0.45f)
+        FeeStatus.PENDING_VERIFICATION -> SaffronAmber.copy(alpha = 0.45f)
+        FeeStatus.DUE -> StatusError.copy(alpha = 0.45f)
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, borderAccent)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -819,6 +899,7 @@ private fun FeeItemCard(
 @Composable
 private fun PayTuitionFeeDialog(
     existingDue: FeePayment?,
+    initialMonthLabel: String? = null,
     studentName: String,
     studentUniqueId: String,
     onDismiss: () -> Unit,
@@ -828,7 +909,13 @@ private fun PayTuitionFeeDialog(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var title by remember { mutableStateOf(existingDue?.title ?: "Monthly Tuition Fee") }
-    var month by remember { mutableStateOf(existingDue?.monthLabel ?: SimpleDateFormat("MMM yyyy", Locale.US).format(Date())) }
+    var month by remember {
+        mutableStateOf(
+            existingDue?.monthLabel
+                ?: initialMonthLabel
+                ?: SimpleDateFormat("MMM yyyy", Locale.US).format(Date())
+        )
+    }
     var amount by remember { mutableStateOf(existingDue?.amountInr?.toString() ?: "800") }
     var method by remember { mutableStateOf(PaymentMethod.UPI) }
     var txRef by remember { mutableStateOf("") }
@@ -917,88 +1004,142 @@ private fun PayTuitionFeeDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(PaymentMethod.UPI, PaymentMethod.CARD, PaymentMethod.NETBANKING).forEach { m ->
-                        if (method == m) {
-                            Button(
-                                onClick = { method = m },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
-                            ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { method = m },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
-                            ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(PaymentMethod.UPI, PaymentMethod.CASH).forEach { m ->
+                            if (method == m) {
+                                Button(
+                                    onClick = { method = m },
+                                    colors = if (m == PaymentMethod.CASH) ButtonDefaults.buttonColors(containerColor = MissionEmerald) else ButtonDefaults.buttonColors(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("fee_method_${m.name.lowercase()}"),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                                ) { Text(if (m == PaymentMethod.CASH) "Cash" else "UPI", maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { method = m },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("fee_method_${m.name.lowercase()}"),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                                ) { Text(if (m == PaymentMethod.CASH) "Cash" else "UPI", maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(PaymentMethod.CARD, PaymentMethod.NETBANKING).forEach { m ->
+                            if (method == m) {
+                                Button(
+                                    onClick = { method = m },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("fee_method_${m.name.lowercase()}"),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                                ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { method = m },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("fee_method_${m.name.lowercase()}"),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                                ) { Text(m.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                            }
                         }
                     }
                 }
-                if (method == PaymentMethod.UPI) {
-                    Button(
-                        onClick = {
-                            val amt = amount.toLongOrNull() ?: 0L
-                            val note = "$studentUniqueId $studentName $month Fee".take(60)
-                            val upiUri = Uri.parse(
-                                "upi://pay?pa=$CENTER_UPI_ID&pn=${Uri.encode(CENTER_UPI_NAME)}&am=$amt&cu=INR&tn=${Uri.encode(note)}"
-                            )
-                            val intent = Intent(Intent.ACTION_VIEW, upiUri)
-                            runCatching { context.startActivity(intent) }
-                                .onFailure { onMessage("No UPI app detected. Pay to $CENTER_UPI_ID and upload your screenshot below.") }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("launch_upi_app_button")
-                    ) {
-                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pay ₹$amount via UPI App")
-                    }
-                }
-
-                // Payment Screenshot Picker & Preview
-                OutlinedButton(
-                    onClick = {
-                        screenshotPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("attach_payment_screenshot_button")
-                ) {
-                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (screenshot == null) "Attach Payment Screenshot" else "Change Screenshot",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                screenshot?.let { shot ->
+                if (method == PaymentMethod.CASH) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MissionEmeraldContainer.copy(alpha = 0.45f),
+                        color = MissionEmeraldContainer.copy(alpha = 0.65f),
                         border = BorderStroke(1.dp, MissionEmerald.copy(alpha = 0.4f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Base64ImageView(
-                                base64 = shot.base64,
-                                contentDescription = "Payment screenshot preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 160.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
                             Text(
-                                text = "Attached: ${shot.fileName} (${FileExportHelper.formatFileSize(shot.byteSize)})",
-                                style = MaterialTheme.typography.labelSmall,
+                                "Cash Payment at Center Counter",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
                                 color = MissionEmeraldDark
                             )
+                            Text(
+                                "Hand ₹$amount cash to the center office. Submitting this marks your month as pending until Admin confirms receipt.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MissionEmeraldDark
+                            )
+                        }
+                    }
+                } else {
+                    if (method == PaymentMethod.UPI) {
+                        Button(
+                            onClick = {
+                                val amt = amount.toLongOrNull() ?: 0L
+                                val note = "$studentUniqueId $studentName $month Fee".take(60)
+                                val upiUri = Uri.parse(
+                                    "upi://pay?pa=$CENTER_UPI_ID&pn=${Uri.encode(CENTER_UPI_NAME)}&am=$amt&cu=INR&tn=${Uri.encode(note)}"
+                                )
+                                val intent = Intent(Intent.ACTION_VIEW, upiUri)
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure { onMessage("No UPI app detected. Pay to $CENTER_UPI_ID and upload your screenshot below.") }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("launch_upi_app_button")
+                        ) {
+                            Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pay ₹$amount via UPI App")
+                        }
+                    }
+
+                    // Payment Screenshot Picker & Preview
+                    OutlinedButton(
+                        onClick = {
+                            screenshotPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("attach_payment_screenshot_button")
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (screenshot == null) "Attach Payment Screenshot" else "Change Screenshot",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    screenshot?.let { shot ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MissionEmeraldContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MissionEmerald.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Base64ImageView(
+                                    base64 = shot.base64,
+                                    contentDescription = "Payment screenshot preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 160.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Text(
+                                    text = "Attached: ${shot.fileName} (${FileExportHelper.formatFileSize(shot.byteSize)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MissionEmeraldDark
+                                )
+                            }
                         }
                     }
                 }
@@ -1006,20 +1147,32 @@ private fun PayTuitionFeeDialog(
                 OutlinedTextField(
                     value = txRef,
                     onValueChange = { txRef = it },
-                    label = { Text(if (screenshot == null) "UTR / Transaction Reference ID *" else "UTR / Reference ID (optional)") },
+                    label = {
+                        Text(
+                            when {
+                                method == PaymentMethod.CASH -> "Optional Note (e.g. Paid to Sir)"
+                                screenshot == null -> "UTR / Transaction Reference ID *"
+                                else -> "UTR / Reference ID (optional)"
+                            }
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
+            val canSubmit = (amount.toLongOrNull() ?: 0L) > 0L && (
+                method == PaymentMethod.CASH || txRef.trim().length >= 4 || screenshot != null
+            )
             Button(
                 onClick = {
-                    onSubmit(title, month, amount.toLongOrNull() ?: 0L, method, txRef, screenshot)
+                    onSubmit(title, month, amount.toLongOrNull() ?: 0L, method, txRef, if (method == PaymentMethod.CASH) null else screenshot)
                 },
-                enabled = (amount.toLongOrNull() ?: 0L) > 0L && (txRef.trim().length >= 4 || screenshot != null)
+                enabled = canSubmit,
+                modifier = Modifier.testTag("submit_fee_payment_button")
             ) {
-                Text("Submit Payment")
+                Text(if (method == PaymentMethod.CASH) "Notify Cash Payment" else "Submit Payment")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

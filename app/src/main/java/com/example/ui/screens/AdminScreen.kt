@@ -78,12 +78,14 @@ import com.example.model.DocType
 import com.example.model.FeePayment
 import com.example.model.FeeStatus
 import com.example.model.IdStatus
+import com.example.model.PaymentMethod
 import com.example.model.StudentDocument
 import com.example.model.Submission
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.ui.components.Base64ImageView
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FeeCalendarCard
 import com.example.ui.components.MetricCard
 import com.example.ui.components.ProfilePhotoSurface
 import com.example.ui.components.StatusPill
@@ -103,6 +105,7 @@ import com.example.ui.theme.SaffronAmberDark
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorContainer
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -145,6 +148,15 @@ fun AdminScreen(
     ) -> Unit,
     onDeleteUser: (UserProfile) -> Unit,
     onVerifyFee: (FeePayment, Boolean) -> Unit,
+    onSetFeeMonthStatus: (
+        student: UserProfile,
+        existingFee: FeePayment?,
+        title: String,
+        monthLabel: String,
+        amountInr: Long,
+        markPaid: Boolean,
+        method: PaymentMethod
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onCreateFeeDue: (UserProfile, String, String, Long) -> Unit,
     onIssueCertificate: (UserProfile, String, String, String, Long, String) -> Unit,
     onMessage: (String) -> Unit,
@@ -163,6 +175,9 @@ fun AdminScreen(
     var pendingIdCardPdfUser by remember { mutableStateOf<UserProfile?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var userFilter by remember { mutableStateOf("ALL") }
+    var feeCalendarYear by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.YEAR)) }
+    var selectedFeeStudentUid by remember { mutableStateOf<String?>(null) }
+    var adminMonthEditTarget by remember { mutableStateOf<Triple<UserProfile, String, FeePayment?>?>(null) }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -231,7 +246,7 @@ fun AdminScreen(
             Tab(
                 selected = selectedTab == 2,
                 onClick = { selectedTab = 2 },
-                text = { Text("Verify (${pendingFees.size})", maxLines = 1) },
+                text = { Text(if (pendingFees.isNotEmpty()) "Fees (${pendingFees.size})" else "Fees", maxLines = 1) },
                 modifier = Modifier.testTag("tab_admin_verify")
             )
         }
@@ -426,26 +441,85 @@ fun AdminScreen(
             }
 
             else -> {
+                val students = remember(users) { users.filter { it.roleEnum == UserRole.STUDENT } }
+                val activeFeeStudent = remember(students, selectedFeeStudentUid) {
+                    students.firstOrNull { it.userId == selectedFeeStudentUid } ?: students.firstOrNull()
+                }
+                val activeStudentFees = remember(fees, activeFeeStudent?.userId) {
+                    if (activeFeeStudent == null) emptyList()
+                    else fees.filter { it.studentUid == activeFeeStudent.userId }
+                }
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(16.dp, 14.dp, 16.dp, 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Student Fee Calendar Selector + Grid
+                    if (students.isNotEmpty() && activeFeeStudent != null) {
+                        item {
+                            Text("Student Fee Calendar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                students.forEach { stu ->
+                                    FilterChip(
+                                        selected = stu.userId == activeFeeStudent.userId,
+                                        onClick = { selectedFeeStudentUid = stu.userId },
+                                        label = { Text(stu.displayName, maxLines = 1) },
+                                        modifier = Modifier.testTag("fee_student_chip_${stu.uniqueId}")
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            FeeCalendarCard(
+                                title = activeFeeStudent.displayName,
+                                subtitle = "${activeFeeStudent.uniqueId} • Tap a month to mark Paid/Cash or Unpaid",
+                                fees = activeStudentFees,
+                                selectedYear = feeCalendarYear,
+                                onYearChange = { feeCalendarYear = it },
+                                onMonthClick = { _, monthLabel, existing ->
+                                    if (isAdmin) {
+                                        adminMonthEditTarget = Triple(activeFeeStudent, monthLabel, existing)
+                                    } else {
+                                        onMessage("$monthLabel: ${existing?.statusEnum?.label ?: "No Bill"}")
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // Pending Verifications (Online UPI & Student Cash requests)
+                    item {
+                        Text(
+                            "Pending Verifications (${pendingFees.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                     if (pendingFees.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Rounded.Payments,
                                 title = "No pending fee verifications",
-                                message = "Student-submitted online UPI/Card payment references will appear here for approval."
+                                message = "Student-submitted UPI, Card, or Cash payment requests will appear here for approval."
                             )
                         }
                     } else {
                         items(pendingFees, key = { it.id }) { fee ->
+                            val matchingStudent = users.firstOrNull { it.userId == fee.studentUid }
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, CrestGold.copy(alpha = 0.6f))
+                                border = BorderStroke(1.dp, CrestGold.copy(alpha = 0.7f))
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -471,11 +545,23 @@ fun AdminScreen(
                                             color = RoyalNavy
                                         )
                                     }
-                                    Text(
-                                        "Method: ${fee.methodEnum.label} • Ref: ${fee.transactionRef}",
-                                        fontFamily = MonoFontFamily,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StatusPill(
+                                            text = fee.methodEnum.label,
+                                            containerColor = if (fee.methodEnum == PaymentMethod.CASH) MissionEmeraldContainer else RoyalNavyContainer,
+                                            contentColor = if (fee.methodEnum == PaymentMethod.CASH) MissionEmeraldDark else RoyalNavyDark
+                                        )
+                                        if (fee.transactionRef.isNotBlank()) {
+                                            Text(
+                                                "Ref: ${fee.transactionRef}",
+                                                fontFamily = MonoFontFamily,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
                                     if (fee.screenshotBase64.isNotBlank()) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
@@ -507,7 +593,7 @@ fun AdminScreen(
                                         }
                                     }
                                     if (isAdmin) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Button(
                                                 onClick = { onVerifyFee(fee, true) },
                                                 colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald),
@@ -515,16 +601,93 @@ fun AdminScreen(
                                             ) {
                                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Approve & Receipt")
+                                                Text("Approve Paid", maxLines = 1)
+                                            }
+                                            if (matchingStudent != null && fee.methodEnum != PaymentMethod.CASH) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        onSetFeeMonthStatus(
+                                                            matchingStudent, fee, fee.title, fee.monthLabel,
+                                                            fee.amountInr, true, PaymentMethod.CASH
+                                                        )
+                                                    },
+                                                    modifier = Modifier.weight(0.7f)
+                                                ) { Text("Cash", maxLines = 1) }
                                             }
                                             OutlinedButton(
                                                 onClick = { onVerifyFee(fee, false) },
-                                                modifier = Modifier.weight(0.6f)
+                                                modifier = Modifier.weight(0.7f)
                                             ) {
                                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Text("Reject")
+                                                Text("Unpaid", maxLines = 1)
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Existing fee records for selected student (quick Paid/Unpaid/Cash toggle)
+                    if (isAdmin && activeFeeStudent != null && activeStudentFees.isNotEmpty()) {
+                        item {
+                            Text(
+                                "${activeFeeStudent.displayName}'s Fee Ledger",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(activeStudentFees, key = { "ledger_${it.id}" }) { fee ->
+                            val isPaid = fee.statusEnum == FeeStatus.PAID
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isPaid) MissionEmerald.copy(alpha = 0.5f) else StatusError.copy(alpha = 0.45f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "${fee.monthLabel} • ₹${fee.amountInr}",
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            "${fee.statusEnum.label} • ${fee.methodEnum.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isPaid) MissionEmeraldDark else StatusError
+                                        )
+                                    }
+                                    if (isPaid) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onSetFeeMonthStatus(
+                                                    activeFeeStudent, fee, fee.title, fee.monthLabel,
+                                                    fee.amountInr, false, PaymentMethod.NONE
+                                                )
+                                            }
+                                        ) { Text("Mark Unpaid", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                onSetFeeMonthStatus(
+                                                    activeFeeStudent, fee, fee.title, fee.monthLabel,
+                                                    fee.amountInr, true, PaymentMethod.CASH
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald)
+                                        ) { Text("Paid (Cash)", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                                     }
                                 }
                             }
@@ -742,6 +905,93 @@ fun AdminScreen(
             },
             confirmButton = {
                 TextButton(onClick = { previewScreenshotFee = null }) { Text("Close") }
+            }
+        )
+    }
+
+    adminMonthEditTarget?.let { (student, monthLabel, existingFee) ->
+        var title by remember(student.userId, monthLabel) {
+            mutableStateOf(existingFee?.title ?: "Monthly Tuition Fee")
+        }
+        var amount by remember(student.userId, monthLabel) {
+            mutableStateOf(existingFee?.amountInr?.toString() ?: "800")
+        }
+        AlertDialog(
+            onDismissRequest = { adminMonthEditTarget = null },
+            title = { Text("Fee Status — $monthLabel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "${student.displayName} (${student.uniqueId})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = RoyalNavy
+                    )
+                    if (existingFee != null) {
+                        val isPaid = existingFee.statusEnum == FeeStatus.PAID
+                        StatusPill(
+                            text = "Current: ${existingFee.statusEnum.label} (${existingFee.methodEnum.label})",
+                            containerColor = if (isPaid) MissionEmeraldContainer else StatusErrorContainer,
+                            contentColor = if (isPaid) MissionEmeraldDark else StatusError
+                        )
+                    }
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Fee Description") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = amount,
+                        onValueChange = { amount = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Amount (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val parsedAmt = amount.toLongOrNull() ?: 800L
+                    Button(
+                        onClick = {
+                            onSetFeeMonthStatus(student, existingFee, title, monthLabel, parsedAmt, true, PaymentMethod.CASH)
+                            adminMonthEditTarget = null
+                        },
+                        enabled = parsedAmt > 0L,
+                        colors = ButtonDefaults.buttonColors(containerColor = MissionEmerald),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_mark_paid_cash_button")
+                    ) {
+                        Text("Mark Paid (Cash Payment)")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onSetFeeMonthStatus(student, existingFee, title, monthLabel, parsedAmt, true, PaymentMethod.UPI)
+                            adminMonthEditTarget = null
+                        },
+                        enabled = parsedAmt > 0L,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_mark_paid_upi_button")
+                    ) {
+                        Text("Mark Paid (UPI / Online)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onSetFeeMonthStatus(student, existingFee, title, monthLabel, parsedAmt, false, PaymentMethod.NONE)
+                            adminMonthEditTarget = null
+                        },
+                        enabled = parsedAmt > 0L,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_mark_unpaid_button")
+                    ) {
+                        Text("Mark Unpaid (Red / Due)", color = StatusError)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { adminMonthEditTarget = null }) { Text("Close") }
             }
         )
     }

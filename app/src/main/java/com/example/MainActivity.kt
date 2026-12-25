@@ -217,6 +217,8 @@ private fun AuthenticatedPortalApp(
     val allUsersState by viewModel.allUsersState.collectAsStateWithLifecycle()
     val inspectedDocsState by viewModel.inspectedDocumentsState.collectAsStateWithLifecycle()
     val coachingMessagesState by viewModel.coachingMessagesState.collectAsStateWithLifecycle()
+    val chatPresenceState by viewModel.chatPresenceState.collectAsStateWithLifecycle()
+    val chatSettingsState by viewModel.chatSettingsState.collectAsStateWithLifecycle()
 
     val onSignOut: () -> Unit = {
         performSignOut(credentialManager, scope)
@@ -268,6 +270,8 @@ private fun AuthenticatedPortalApp(
                     allUsers = (allUsersState as? UiState.Success)?.data.orEmpty(),
                     inspectedDocs = (inspectedDocsState as? UiState.Success)?.data.orEmpty(),
                     coachingMessagesState = coachingMessagesState,
+                    chatPresenceState = chatPresenceState,
+                    chatSettingsState = chatSettingsState,
                     selectedTrackFilter = selectedTrackFilter,
                     openNoticesTrigger = openNoticesTrigger,
                     snackbarHostState = snackbarHostState,
@@ -294,6 +298,8 @@ private fun PortalScaffold(
     allUsers: List<UserProfile>,
     inspectedDocs: List<com.example.model.StudentDocument>,
     coachingMessagesState: UiState<List<com.example.model.ChatMessage>>,
+    chatPresenceState: UiState<List<com.example.model.ChatPresence>>,
+    chatSettingsState: UiState<com.example.model.ChatSettings>,
     selectedTrackFilter: com.example.model.TrackFilter,
     openNoticesTrigger: Int,
     snackbarHostState: SnackbarHostState,
@@ -361,6 +367,8 @@ private fun PortalScaffold(
     }
 
     val coachingMessages = (coachingMessagesState as? UiState.Success)?.data.orEmpty()
+    val chatPresence = (chatPresenceState as? UiState.Success)?.data.orEmpty()
+    val chatSettings = (chatSettingsState as? UiState.Success)?.data ?: com.example.model.ChatSettings()
 
     BackHandler(enabled = showChat || showProfile || currentTab != PortalTab.HOME) {
         when {
@@ -528,10 +536,17 @@ private fun PortalScaffold(
                     messages = coachingMessages,
                     isLoading = coachingMessagesState is UiState.Loading,
                     errorMessage = (coachingMessagesState as? UiState.Error)?.message,
-                    onSendMessage = { text, image ->
-                        viewModel.sendCoachingMessage(profile, text, image)
+                    presenceList = chatPresence,
+                    chatSettings = chatSettings,
+                    allUsers = allUsers,
+                    onSendMessage = { text, image, audio ->
+                        viewModel.sendCoachingMessage(profile, text, image, audio)
                     },
                     onDeleteMessage = viewModel::deleteCoachingMessage,
+                    onUpdatePresence = { isOnline, isTyping, avatarThumb ->
+                        viewModel.updateMyChatPresence(profile, isOnline, isTyping, avatarThumb)
+                    },
+                    onUpdateChatBackground = viewModel::updateChatBackground,
                     onPostAnnouncement = { title, body, cat, track, prio, shareToChat ->
                         viewModel.postAnnouncement(profile, title, body, cat, track, prio, shareToChat)
                     },
@@ -562,6 +577,7 @@ private fun PortalScaffold(
                     val previewText = when {
                         lastMsg == null -> ""
                         lastMsg.isAnnouncement -> "Notice: ${lastMsg.announcementTitle.ifBlank { lastMsg.text }}"
+                        lastMsg.hasVoice -> "${lastMsg.senderName}: Voice message (${com.example.data.formatAudioDuration(lastMsg.audioDurationSec)})"
                         lastMsg.hasImage && lastMsg.text.isNotBlank() -> "${lastMsg.senderName}: Photo • ${lastMsg.text}"
                         lastMsg.hasImage -> "${lastMsg.senderName}: Shared a photo"
                         else -> "${lastMsg.senderName}: ${lastMsg.text}"
@@ -691,6 +707,7 @@ private fun PortalScaffold(
                     onUpdateUserId = viewModel::updateUserIdByAdmin,
                     onDeleteUser = viewModel::deleteUserByAdmin,
                     onVerifyFee = viewModel::verifyFeePayment,
+                    onSetFeeMonthStatus = viewModel::setFeeMonthStatus,
                     onCreateFeeDue = viewModel::createFeeDue,
                     onIssueCertificate = viewModel::issueCertificate,
                     onMessage = viewModel::emitMessage

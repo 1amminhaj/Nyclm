@@ -250,6 +250,7 @@ service cloud.firestore {
     function isValidChatMessage(data) {
       let hasText = ('text' in data) && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000;
       let hasImage = ('imageBase64' in data) && data.imageBase64 is string && data.imageBase64.size() >= 1 && data.imageBase64.size() <= 450000;
+      let hasVoice = ('audioBase64' in data) && data.audioBase64 is string && data.audioBase64.size() >= 1 && data.audioBase64.size() <= 450000;
       return data.roomId == 'coaching'
         && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
         && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100
@@ -260,12 +261,33 @@ service cloud.firestore {
         && (!('imageBase64' in data) || data.imageBase64 == null || (data.imageBase64 is string && data.imageBase64.size() <= 450000))
         && (!('imageFileName' in data) || data.imageFileName == null || (data.imageFileName is string && data.imageFileName.size() <= 180))
         && (!('imageMimeType' in data) || data.imageMimeType == null || (data.imageMimeType is string && data.imageMimeType.size() <= 100))
-        && (!('messageType' in data) || data.messageType == null || data.messageType in ['CHAT', 'ANNOUNCEMENT'])
+        && (!('audioBase64' in data) || data.audioBase64 == null || (data.audioBase64 is string && data.audioBase64.size() <= 450000))
+        && (!('audioDurationSec' in data) || data.audioDurationSec == null || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 120))
+        && (!('audioMimeType' in data) || data.audioMimeType == null || (data.audioMimeType is string && data.audioMimeType.size() <= 100))
+        && (!('messageType' in data) || data.messageType == null || data.messageType in ['CHAT', 'ANNOUNCEMENT', 'VOICE'])
         && (!('announcementTitle' in data) || data.announcementTitle == null || (data.announcementTitle is string && data.announcementTitle.size() <= 140))
         && (!('announcementPriority' in data) || data.announcementPriority == null || data.announcementPriority in ['NORMAL', 'URGENT'])
         && (!('announcementCategory' in data) || data.announcementCategory == null || data.announcementCategory in ['GENERAL', 'EXAM', 'HOLIDAY', 'FEE', 'BATCH'])
-        && (hasText || hasImage)
+        && (hasText || hasImage || hasVoice)
         && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChatPresence(data) {
+      return data.userId is string && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('role' in data) || data.role == null || isValidRole(data.role))
+        && (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 60000))
+        && data.isOnline is bool
+        && data.isTyping is bool
+        && isValidTimestamp(data.lastSeenAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatSettings(data) {
+      return data.backgroundKey in ['DEFAULT', 'ROYAL_NAVY', 'WARM_SAND', 'MINT_CALM', 'SUNSET_SOFT', 'DARK_SLATE', 'CUSTOM_IMAGE']
+        && (!('backgroundImageBase64' in data) || data.backgroundImageBase64 == null || (data.backgroundImageBase64 is string && data.backgroundImageBase64.size() <= 450000))
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && isValidTimestamp(data.updatedAt);
     }
 
     // --- COLLECTION RULES ---
@@ -583,14 +605,59 @@ service cloud.firestore {
         )
         && (
           !('messageType' in incoming())
-          || incoming().messageType == 'CHAT'
+          || incoming().messageType in ['CHAT', 'VOICE']
           || (incoming().messageType == 'ANNOUNCEMENT' && isStaff())
         )
         && incoming().keys().hasAll(['roomId', 'senderUid', 'senderName', 'senderUniqueId', 'senderRole', 'createdAt'])
-        && incoming().keys().hasOnly(['roomId', 'senderUid', 'senderName', 'senderUniqueId', 'senderRole', 'senderCourse', 'text', 'imageBase64', 'imageFileName', 'imageMimeType', 'messageType', 'announcementTitle', 'announcementPriority', 'announcementCategory', 'createdAt']);
+        && incoming().keys().hasOnly(['roomId', 'senderUid', 'senderName', 'senderUniqueId', 'senderRole', 'senderCourse', 'text', 'imageBase64', 'imageFileName', 'imageMimeType', 'audioBase64', 'audioDurationSec', 'audioMimeType', 'messageType', 'announcementTitle', 'announcementPriority', 'announcementCategory', 'createdAt']);
 
       allow update: if false;
       allow delete: if isValidId(messageId) && isSignedIn() && (isAdmin() || existing().senderUid == request.auth.uid);
+    }
+
+    // 11. Coaching Chat Presence (online status, typing indicator, tiny avatar thumbnail; no PII)
+    match /chatPresence/{userId} {
+      allow get: if isValidId(userId) && hasCoachingAccess();
+      allow list: if hasCoachingAccess();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && hasCoachingAccess()
+        && isValidChatPresence(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'displayName', 'isOnline', 'isTyping', 'lastSeenAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'displayName', 'role', 'photoBase64', 'isOnline', 'isTyping', 'lastSeenAt', 'updatedAt']);
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && hasCoachingAccess()
+        && isValidChatPresence(incoming())
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'photoBase64', 'isOnline', 'isTyping', 'lastSeenAt', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // 12. Coaching Chat Settings (Admin-controlled wallpaper background)
+    match /chatSettings/{roomId} {
+      allow get: if roomId == 'coaching' && hasCoachingAccess();
+      allow list: if false;
+
+      allow create: if roomId == 'coaching'
+        && isAdmin()
+        && isValidChatSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().keys().hasAll(['backgroundKey', 'updatedByUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['backgroundKey', 'backgroundImageBase64', 'updatedByUid', 'updatedAt']);
+
+      allow update: if roomId == 'coaching'
+        && isAdmin()
+        && isValidChatSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['backgroundKey', 'backgroundImageBase64', 'updatedByUid', 'updatedAt']);
+
+      allow delete: if roomId == 'coaching' && isAdmin();
     }
   }
 }
