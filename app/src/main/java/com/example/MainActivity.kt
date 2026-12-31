@@ -80,6 +80,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AnnouncementNotificationHelper
+import com.example.data.AnnouncementSyncScheduler
+import com.example.data.AppForegroundTracker
 import com.example.data.AppUpdateHelper
 import com.example.data.PortalRepository
 import com.example.data.performSignOut
@@ -122,17 +124,20 @@ enum class PortalTab(
 
 class MainActivity : ComponentActivity() {
     private var openNoticesTrigger by mutableIntStateOf(0)
+    private var openChatTrigger by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AnnouncementNotificationHelper.ensureChannel(this)
-        if (intent?.getStringExtra(AnnouncementNotificationHelper.EXTRA_OPEN_TAB) == AnnouncementNotificationHelper.TAB_NOTICES) {
-            openNoticesTrigger++
-        }
+        AnnouncementSyncScheduler.ensureScheduled(this)
+        handleNotificationIntent(intent)
         setContent {
             NyclmTheme {
-                NyclmPortalRoot(openNoticesTrigger = openNoticesTrigger)
+                NyclmPortalRoot(
+                    openNoticesTrigger = openNoticesTrigger,
+                    openChatTrigger = openChatTrigger
+                )
             }
         }
     }
@@ -140,14 +145,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getStringExtra(AnnouncementNotificationHelper.EXTRA_OPEN_TAB) == AnnouncementNotificationHelper.TAB_NOTICES) {
-            openNoticesTrigger++
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        when (intent?.getStringExtra(AnnouncementNotificationHelper.EXTRA_OPEN_TAB)) {
+            AnnouncementNotificationHelper.TAB_NOTICES -> openNoticesTrigger++
+            AnnouncementNotificationHelper.TAB_CHAT -> openChatTrigger++
         }
     }
 }
 
 @Composable
-private fun NyclmPortalRoot(openNoticesTrigger: Int) {
+private fun NyclmPortalRoot(
+    openNoticesTrigger: Int,
+    openChatTrigger: Int
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -180,7 +193,8 @@ private fun NyclmPortalRoot(openNoticesTrigger: Int) {
                 viewModel = viewModel,
                 fallbackName = user.displayName ?: "",
                 fallbackEmail = user.email ?: "",
-                openNoticesTrigger = openNoticesTrigger
+                openNoticesTrigger = openNoticesTrigger,
+                openChatTrigger = openChatTrigger
             )
         }
     }
@@ -192,7 +206,8 @@ private fun AuthenticatedPortalApp(
     viewModel: PortalViewModel,
     fallbackName: String,
     fallbackEmail: String,
-    openNoticesTrigger: Int
+    openNoticesTrigger: Int,
+    openChatTrigger: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -224,6 +239,8 @@ private fun AuthenticatedPortalApp(
     val chatSettingsState by viewModel.chatSettingsState.collectAsStateWithLifecycle()
 
     val onSignOut: () -> Unit = {
+        AnnouncementSyncScheduler.cancelAll(context)
+        AnnouncementNotificationHelper.clearCachedAlertProfile(context)
         performSignOut(credentialManager, scope)
     }
 
@@ -277,6 +294,7 @@ private fun AuthenticatedPortalApp(
                     chatSettingsState = chatSettingsState,
                     selectedTrackFilter = selectedTrackFilter,
                     openNoticesTrigger = openNoticesTrigger,
+                    openChatTrigger = openChatTrigger,
                     snackbarHostState = snackbarHostState,
                     viewModel = viewModel,
                     onSignOut = onSignOut
@@ -305,6 +323,7 @@ private fun PortalScaffold(
     chatSettingsState: UiState<com.example.model.ChatSettings>,
     selectedTrackFilter: com.example.model.TrackFilter,
     openNoticesTrigger: Int,
+    openChatTrigger: Int,
     snackbarHostState: SnackbarHostState,
     viewModel: PortalViewModel,
     onSignOut: () -> Unit
@@ -338,13 +357,39 @@ private fun PortalScaffold(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
-                viewModel.onResumeAfterInstallPermission(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    AppForegroundTracker.isAppVisible = true
+                    notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
+                    viewModel.onResumeAfterInstallPermission(context)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    AppForegroundTracker.isAppVisible = false
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    AppForegroundTracker.isAppVisible = false
+                    // Queue a connected catch-up check so alerts fire when back online even if closed
+                    AnnouncementSyncScheduler.ensureScheduled(context)
+                    AnnouncementSyncScheduler.scheduleReconnectCatchUp(context, delaySeconds = 15L)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            AppForegroundTracker.isAppVisible = false
+            AppForegroundTracker.isChatOpen = false
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(showChat) {
+        AppForegroundTracker.isChatOpen = showChat
+    }
+
+    LaunchedEffect(profile.userId, profile.role, profile.track) {
+        AnnouncementNotificationHelper.cacheUserAlertProfile(context, profile)
+        AnnouncementSyncScheduler.ensureScheduled(context)
     }
 
     LaunchedEffect(profile.userId) {
@@ -364,6 +409,13 @@ private fun PortalScaffold(
         }
     }
 
+    LaunchedEffect(openChatTrigger) {
+        if (openChatTrigger > 0) {
+            showProfile = false
+            showChat = true
+        }
+    }
+
     LaunchedEffect(profile.userId, announcements, notificationsEnabled) {
         if (notificationsEnabled) {
             AnnouncementNotificationHelper.processAnnouncements(context, profile, announcements)
@@ -373,6 +425,17 @@ private fun PortalScaffold(
     val coachingMessages = (coachingMessagesState as? UiState.Success)?.data.orEmpty()
     val chatPresence = (chatPresenceState as? UiState.Success)?.data.orEmpty()
     val chatSettings = (chatSettingsState as? UiState.Success)?.data ?: com.example.model.ChatSettings()
+
+    LaunchedEffect(profile.userId, coachingMessages, notificationsEnabled, showChat) {
+        if (notificationsEnabled) {
+            AnnouncementNotificationHelper.processChatMessages(
+                context = context,
+                profile = profile,
+                messages = coachingMessages,
+                suppressWhenChatVisible = showChat
+            )
+        }
+    }
     val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val latestRelease by viewModel.latestReleaseState.collectAsStateWithLifecycle()
     val needsInstallPermission by viewModel.needsInstallPermissionDialog.collectAsStateWithLifecycle()

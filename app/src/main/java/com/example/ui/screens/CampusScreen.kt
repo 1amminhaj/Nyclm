@@ -505,51 +505,84 @@ fun CampusScreen(
                                     else RoyalNavy.copy(alpha = 0.25f)
                                 )
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.NotificationsActive,
-                                        contentDescription = null,
-                                        tint = if (notificationsEnabled) MissionEmeraldDark else RoyalNavy,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            if (notificationsEnabled) "Phone alerts active" else "Enable phone alerts",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (notificationsEnabled) MissionEmeraldDark else RoyalNavyDark,
-                                            fontWeight = FontWeight.Bold
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = if (notificationsEnabled) MissionEmeraldDark else RoyalNavy,
+                                            modifier = Modifier.size(22.dp)
                                         )
-                                        Text(
-                                            if (notificationsEnabled) "New Admin notices trigger instant alerts."
-                                            else "Tap Allow or Settings to turn on announcement alerts.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (notificationsEnabled) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                AnnouncementNotificationHelper.sendTestNotification(context)
-                                                    .onSuccess { onMessage("Test notification sent! Check your notification shade.") }
-                                                    .onFailure { onMessage(it.localizedMessage ?: "Unable to send test notification.") }
-                                            },
-                                            modifier = Modifier.testTag("test_notification_button")
-                                        ) {
-                                            Text("Test", maxLines = 1)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                if (notificationsEnabled) "Phone alerts active" else "Enable phone alerts",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (notificationsEnabled) MissionEmeraldDark else RoyalNavyDark,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                if (notificationsEnabled) "Checks automatically every 15 min & when back online."
+                                                else "Tap Allow or Settings to turn on announcement alerts.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                    } else {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (notificationsEnabled) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    AnnouncementNotificationHelper.sendTestNotification(context)
+                                                        .onSuccess { onMessage("Test notification sent! Check your notification shade.") }
+                                                        .onFailure { onMessage(it.localizedMessage ?: "Unable to send test notification.") }
+                                                },
+                                                modifier = Modifier.testTag("test_notification_button")
+                                            ) {
+                                                Text("Test", maxLines = 1)
+                                            }
+                                        } else {
                                             FilledTonalButton(
                                                 onClick = onRequestNotifications,
                                                 modifier = Modifier.testTag("enable_notifications_button")
                                             ) {
                                                 Text("Allow", maxLines = 1)
+                                            }
+                                        }
+                                    }
+
+                                    if (notificationsEnabled) {
+                                        val isBatteryUnrestricted = remember(context) {
+                                            AnnouncementNotificationHelper.isIgnoringBatteryOptimizations(context)
+                                        }
+                                        if (!isBatteryUnrestricted) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    "Set battery to Unrestricted so alerts arrive when closed.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 8.dp)
+                                                )
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        AnnouncementNotificationHelper.openBatteryOptimizationSettings(context)
+                                                    },
+                                                    modifier = Modifier.testTag("battery_unrestricted_button")
+                                                ) {
+                                                    Text("Fix Battery", maxLines = 1)
+                                                }
                                             }
                                         }
                                     }
