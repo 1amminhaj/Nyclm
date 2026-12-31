@@ -68,7 +68,11 @@ import com.example.model.SubmissionStatus
 import com.example.model.TrackFilter
 import com.example.model.UserProfile
 import com.example.model.UserRole
+import com.example.data.AppUpdateStatus
+import com.example.model.AppReleaseInfo
+import com.example.ui.components.AppUpdateBannerCard
 import com.example.ui.components.EmptyStateCard
+import java.io.File
 import com.example.ui.components.MetricCard
 import com.example.ui.components.NyclmLogoEmblem
 import com.example.ui.components.SectionHeader
@@ -108,6 +112,10 @@ fun HomeScreen(
     coachingMessageCount: Int = 0,
     latestCoachingPreview: String = "",
     onNavigateToChat: () -> Unit = {},
+    updateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
+    onStartAppUpdate: (AppReleaseInfo) -> Unit = {},
+    onInstallAppUpdate: (AppReleaseInfo, File) -> Unit = { _, _ -> },
+    onOpenUpdateInBrowser: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isStaff = profile.roleEnum == UserRole.ADMIN || profile.roleEnum == UserRole.TEACHER
@@ -208,6 +216,22 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // In-App Update Available Banner
+        if (updateStatus is AppUpdateStatus.UpdateAvailable ||
+            updateStatus is AppUpdateStatus.Downloading ||
+            updateStatus is AppUpdateStatus.ReadyToInstall ||
+            (updateStatus is AppUpdateStatus.Error && updateStatus.lastKnownRelease != null)
+        ) {
+            item {
+                AppUpdateBannerCard(
+                    status = updateStatus,
+                    onStartDownload = onStartAppUpdate,
+                    onInstallApk = onInstallAppUpdate,
+                    onOpenBrowser = onOpenUpdateInBrowser
+                )
             }
         }
 

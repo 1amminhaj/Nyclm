@@ -11,6 +11,8 @@ import java.util.Calendar
 const val BOOTSTRAPPED_ADMIN_EMAIL = "sk.minhajul.8@gmail.com"
 const val CENTER_UPI_ID = "minhajhdfc@ybl"
 const val CENTER_UPI_NAME = "NYCLM Portal"
+const val DEFAULT_GITHUB_REPO = "1amminhaj/Nyclm"
+const val DEFAULT_APK_DOWNLOAD_URL = "https://github.com/$DEFAULT_GITHUB_REPO/releases/latest/download/NYCLM-Portal.apk"
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -531,6 +533,19 @@ data class ChatSettings(
 ) {
     val preset: ChatBackgroundPreset get() = ChatBackgroundPreset.fromKey(backgroundKey)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class AppReleaseInfo(
+    @DocumentId val id: String = "latestRelease",
+    val versionCode: Long = 0L,
+    val versionName: String = "",
+    val downloadUrl: String = DEFAULT_APK_DOWNLOAD_URL,
+    val releaseNotes: String = "",
+    val isForceUpdate: Boolean = false,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 val CALENDAR_MONTH_NAMES = listOf(
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",

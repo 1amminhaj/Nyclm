@@ -58,12 +58,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppUpdateStatus
 import com.example.data.EncodedImageResult
 import com.example.data.FileExportHelper
+import com.example.model.AppReleaseInfo
 import com.example.model.CenterTrack
 import com.example.model.UserProfile
+import com.example.model.UserRole
+import com.example.ui.components.AppVersionSectionCard
 import com.example.ui.components.CenterTrackMultiSelector
 import com.example.ui.components.ProfilePhotoSurface
+import com.example.ui.components.PublishAppUpdateDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrackBadge
 import com.example.ui.components.UniqueIdBadge
@@ -73,6 +78,7 @@ import com.example.ui.theme.StatusError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun ProfileScreen(
@@ -83,11 +89,20 @@ fun ProfileScreen(
     onOpenDocs: () -> Unit,
     onSignOut: () -> Unit,
     onMessage: (String) -> Unit,
+    updateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
+    latestRelease: AppReleaseInfo? = null,
+    onCheckForUpdates: () -> Unit = {},
+    onStartAppUpdate: (AppReleaseInfo) -> Unit = {},
+    onInstallAppUpdate: (AppReleaseInfo, File) -> Unit = { _, _ -> },
+    onOpenUpdateInBrowser: (String) -> Unit = {},
+    onFetchGitHubRelease: suspend () -> Result<AppReleaseInfo?> = { Result.success(null) },
+    onPublishAppRelease: (Long, String, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showEditDialog by remember { mutableStateOf(false) }
+    var showPublishUpdateDialog by remember { mutableStateOf(false) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -276,6 +291,19 @@ fun ProfileScreen(
         }
 
         item {
+            AppVersionSectionCard(
+                status = updateStatus,
+                latestRelease = latestRelease,
+                isAdmin = profile.roleEnum == UserRole.ADMIN,
+                onCheckForUpdates = onCheckForUpdates,
+                onStartDownload = onStartAppUpdate,
+                onInstallApk = onInstallAppUpdate,
+                onOpenBrowser = onOpenUpdateInBrowser,
+                onOpenAdminPublish = { showPublishUpdateDialog = true }
+            )
+        }
+
+        item {
             Spacer(Modifier.height(4.dp))
             OutlinedButton(
                 onClick = onSignOut,
@@ -330,6 +358,16 @@ fun ProfileScreen(
                 ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showPublishUpdateDialog && profile.roleEnum == UserRole.ADMIN) {
+        PublishAppUpdateDialog(
+            currentRelease = latestRelease,
+            onFetchFromGitHub = onFetchGitHubRelease,
+            onPublish = onPublishAppRelease,
+            onDismiss = { showPublishUpdateDialog = false },
+            onMessage = onMessage
         )
     }
 }

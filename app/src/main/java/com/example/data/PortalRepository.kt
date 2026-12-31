@@ -6,6 +6,7 @@ import com.example.R
 import com.example.model.Announcement
 import com.example.model.AnnouncementCategory
 import com.example.model.AnnouncementPriority
+import com.example.model.AppReleaseInfo
 import com.example.model.Assignment
 import com.example.model.AttendanceRecord
 import com.example.model.AttendanceStatus
@@ -1651,6 +1652,58 @@ class PortalRepository(private val db: FirebaseFirestore) {
                 payload["backgroundImageBase64"] = ""
             }
             db.collection("chatSettings").document("coaching").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- APP RELEASE / IN-APP UPDATES ---
+
+    fun observeLatestAppRelease(): Flow<AppReleaseInfo?> = flow {
+        val uid = requireUserId()
+        val path = "appConfig/latestRelease"
+        emitAll(
+            db.collection("appConfig").document("latestRelease")
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(AppReleaseInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .handleFlowErrors(OperationType.GET, path, uid)
+        )
+    }
+
+    suspend fun publishAppRelease(
+        versionCode: Long,
+        versionName: String,
+        downloadUrl: String,
+        releaseNotes: String,
+        isForceUpdate: Boolean
+    ): Result<Unit> {
+        val docPath = "appConfig/latestRelease"
+        return try {
+            val uid = requireUserId()
+            val safeVersionName = versionName.trim().take(40)
+            val safeUrl = downloadUrl.trim().take(500)
+            val safeNotes = releaseNotes.trim().take(2000)
+            require(versionCode in 1L..1_000_000L) { "Version code must be between 1 and 1,000,000." }
+            require(safeVersionName.isNotEmpty()) { "Please enter a version name (e.g., 1.2.0)." }
+            require(safeUrl.startsWith("https://") && safeUrl.length >= 8) { "Download URL must start with https://" }
+
+            val payload = mapOf(
+                "versionCode" to versionCode,
+                "versionName" to safeVersionName,
+                "downloadUrl" to safeUrl,
+                "releaseNotes" to safeNotes,
+                "isForceUpdate" to isForceUpdate,
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("appConfig").document("latestRelease").set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

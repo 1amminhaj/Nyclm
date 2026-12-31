@@ -80,12 +80,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AnnouncementNotificationHelper
+import com.example.data.AppUpdateHelper
 import com.example.data.PortalRepository
 import com.example.data.performSignOut
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ForceUpdateDialog
+import com.example.ui.components.InstallUnknownSourcesDialog
 import com.example.ui.components.NyclmLogoEmblem
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.AuthScreen
@@ -337,6 +340,7 @@ private fun PortalScaffold(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = AnnouncementNotificationHelper.hasNotificationPermission(context)
+                viewModel.onResumeAfterInstallPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -369,6 +373,14 @@ private fun PortalScaffold(
     val coachingMessages = (coachingMessagesState as? UiState.Success)?.data.orEmpty()
     val chatPresence = (chatPresenceState as? UiState.Success)?.data.orEmpty()
     val chatSettings = (chatSettingsState as? UiState.Success)?.data ?: com.example.model.ChatSettings()
+    val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
+    val latestRelease by viewModel.latestReleaseState.collectAsStateWithLifecycle()
+    val needsInstallPermission by viewModel.needsInstallPermissionDialog.collectAsStateWithLifecycle()
+
+    val openUpdateInBrowser: (String) -> Unit = { url ->
+        AppUpdateHelper.openDownloadInBrowser(context, url)
+            .onFailure { err -> viewModel.emitMessage(err.localizedMessage ?: "Could not open browser.") }
+    }
 
     BackHandler(enabled = showChat || showProfile || currentTab != PortalTab.HOME) {
         when {
@@ -569,7 +581,15 @@ private fun PortalScaffold(
                         currentTab = PortalTab.VAULT
                     },
                     onSignOut = onSignOut,
-                    onMessage = viewModel::emitMessage
+                    onMessage = viewModel::emitMessage,
+                    updateStatus = updateStatus,
+                    latestRelease = latestRelease,
+                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                    onStartAppUpdate = { release -> viewModel.startInAppUpdate(context, release) },
+                    onInstallAppUpdate = { release, file -> viewModel.installPendingApk(context, release, file) },
+                    onOpenUpdateInBrowser = openUpdateInBrowser,
+                    onFetchGitHubRelease = viewModel::fetchGitHubReleaseForAdmin,
+                    onPublishAppRelease = viewModel::publishAppRelease
                 )
             } else when (currentTab) {
                 PortalTab.HOME -> {
@@ -607,7 +627,11 @@ private fun PortalScaffold(
                         },
                         coachingMessageCount = coachingMessages.size,
                         latestCoachingPreview = previewText,
-                        onNavigateToChat = { showChat = true }
+                        onNavigateToChat = { showChat = true },
+                        updateStatus = updateStatus,
+                        onStartAppUpdate = { release -> viewModel.startInAppUpdate(context, release) },
+                        onInstallAppUpdate = { release, file -> viewModel.installPendingApk(context, release, file) },
+                        onOpenUpdateInBrowser = openUpdateInBrowser
                     )
                 }
 
@@ -719,5 +743,22 @@ private fun PortalScaffold(
                 }
             }
         }
+    }
+
+    if (needsInstallPermission) {
+        InstallUnknownSourcesDialog(
+            onOpenSettings = {
+                AppUpdateHelper.openUnknownSourcesSettings(context)
+                    .onFailure { viewModel.emitMessage("Open Settings → Apps → NYCLM Portal → Install unknown apps.") }
+            },
+            onDismiss = viewModel::dismissInstallPermissionDialog
+        )
+    } else {
+        ForceUpdateDialog(
+            status = updateStatus,
+            onStartDownload = { release -> viewModel.startInAppUpdate(context, release) },
+            onInstallApk = { release, file -> viewModel.installPendingApk(context, release, file) },
+            onOpenBrowser = openUpdateInBrowser
+        )
     }
 }

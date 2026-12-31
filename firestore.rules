@@ -290,6 +290,16 @@ service cloud.firestore {
         && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAppRelease(data) {
+      return data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000
+        && data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40
+        && data.downloadUrl is string && data.downloadUrl.size() >= 8 && data.downloadUrl.size() <= 500 && data.downloadUrl.matches('^https://.*')
+        && data.releaseNotes is string && data.releaseNotes.size() <= 2000
+        && data.isForceUpdate is bool
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && isValidTimestamp(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. User Profiles (PII-isolated: owner or staff only)
@@ -658,6 +668,27 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['backgroundKey', 'backgroundImageBase64', 'updatedByUid', 'updatedAt']);
 
       allow delete: if roomId == 'coaching' && isAdmin();
+    }
+
+    // 13. App Release Metadata (in-app update checker; readable by signed-in users, writable by Admin only)
+    match /appConfig/{configId} {
+      allow get: if configId == 'latestRelease' && isSignedIn();
+      allow list: if false;
+
+      allow create: if configId == 'latestRelease'
+        && isAdmin()
+        && isValidAppRelease(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().keys().hasAll(['versionCode', 'versionName', 'downloadUrl', 'releaseNotes', 'isForceUpdate', 'updatedByUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['versionCode', 'versionName', 'downloadUrl', 'releaseNotes', 'isForceUpdate', 'updatedByUid', 'updatedAt']);
+
+      allow update: if configId == 'latestRelease'
+        && isAdmin()
+        && isValidAppRelease(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['versionCode', 'versionName', 'downloadUrl', 'releaseNotes', 'isForceUpdate', 'updatedByUid', 'updatedAt']);
+
+      allow delete: if configId == 'latestRelease' && isAdmin();
     }
   }
 }

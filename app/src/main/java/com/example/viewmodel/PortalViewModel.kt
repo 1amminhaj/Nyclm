@@ -1,7 +1,11 @@
 package com.example.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.AppUpdateHelper
+import com.example.data.AppUpdateStatus
 import com.example.data.CopiedLocalFile
 import com.example.data.EncodedAudioResult
 import com.example.data.EncodedImageResult
@@ -11,6 +15,7 @@ import com.example.data.friendlyFirestoreMessage
 import com.example.model.Announcement
 import com.example.model.AnnouncementCategory
 import com.example.model.AnnouncementPriority
+import com.example.model.AppReleaseInfo
 import com.example.model.Assignment
 import com.example.model.AttendanceRecord
 import com.example.model.AttendanceStatus
@@ -49,8 +54,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PortalViewModel(
@@ -175,6 +182,51 @@ class PortalViewModel(
         hasCoachingChatAccessFlow.flatMapLatest { allowed ->
             if (allowed) repository.observeChatSettings() else flowOf(ChatSettings())
         }.asUiStateFlow("Unable to load chat wallpaper.")
+
+    val latestReleaseState: StateFlow<AppReleaseInfo?> =
+        repository.observeLatestAppRelease()
+            .catch { emit(null) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = null
+            )
+
+    private val _updateStatus = MutableStateFlow<AppUpdateStatus>(AppUpdateStatus.Idle)
+    val updateStatus: StateFlow<AppUpdateStatus> = _updateStatus.asStateFlow()
+
+    private val _needsInstallPermissionDialog = MutableStateFlow(false)
+    val needsInstallPermissionDialog: StateFlow<Boolean> = _needsInstallPermissionDialog.asStateFlow()
+
+    private var lastGithubRelease: AppReleaseInfo? = null
+    private var pendingApkForInstall: File? = null
+    private var pendingReleaseForInstall: AppReleaseInfo? = null
+    private var hasRunInitialUpdateCheck = false
+
+    init {
+        viewModelScope.launch {
+            latestReleaseState.collect { fsRelease ->
+                val currentStatus = _updateStatus.value
+                if (currentStatus is AppUpdateStatus.Downloading || currentStatus is AppUpdateStatus.ReadyToInstall) {
+                    return@collect
+                }
+                if (fsRelease != null) {
+                    val best = AppUpdateHelper.resolveBestRelease(fsRelease, lastGithubRelease)
+                    if (best != null && best.first.versionCode > BuildConfig.VERSION_CODE.toLong()) {
+                        _updateStatus.value = AppUpdateStatus.UpdateAvailable(best.first, best.second)
+                    } else if (!hasRunInitialUpdateCheck) {
+                        // Still check GitHub once below
+                    } else if (currentStatus is AppUpdateStatus.UpdateAvailable) {
+                        _updateStatus.value = AppUpdateStatus.UpToDate(
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE
+                        )
+                    }
+                }
+            }
+        }
+        checkForUpdates(manual = false)
+    }
 
     // Admin/Teacher selected student document inspection
     private val _inspectedStudentUid = MutableStateFlow<String?>(null)
@@ -596,6 +648,136 @@ class PortalViewModel(
             else "Chat background set to ${preset.label}!"
         ) {
             repository.updateChatBackground(preset.key, customImageBase64)
+        }
+    }
+
+    // --- IN-APP UPDATE CHECKER & SELF-UPDATER ---
+
+    fun dismissInstallPermissionDialog() {
+        _needsInstallPermissionDialog.value = false
+    }
+
+    fun checkForUpdates(manual: Boolean = false) {
+        if (_updateStatus.value is AppUpdateStatus.Downloading || _updateStatus.value is AppUpdateStatus.Checking) {
+            return
+        }
+        hasRunInitialUpdateCheck = true
+        viewModelScope.launch {
+            _updateStatus.value = AppUpdateStatus.Checking
+            val fsRelease = latestReleaseState.value
+                ?: runCatching { repository.observeLatestAppRelease().first() }.getOrNull()
+            val ghResult = AppUpdateHelper.fetchGitHubLatestRelease()
+            val ghRelease = ghResult.getOrNull()
+            if (ghRelease != null) {
+                lastGithubRelease = ghRelease
+            }
+
+            val best = AppUpdateHelper.resolveBestRelease(fsRelease, lastGithubRelease)
+            val currentCode = BuildConfig.VERSION_CODE.toLong()
+            when {
+                best != null && best.first.versionCode > currentCode -> {
+                    _updateStatus.value = AppUpdateStatus.UpdateAvailable(best.first, best.second)
+                    if (manual) {
+                        _messages.tryEmit("Update available: v${best.first.versionName} (Build ${best.first.versionCode})")
+                    }
+                }
+                best != null -> {
+                    _updateStatus.value = AppUpdateStatus.UpToDate(
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE
+                    )
+                    if (manual) {
+                        _messages.tryEmit("You're on the latest version (v${BuildConfig.VERSION_NAME}).")
+                    }
+                }
+                ghResult.isFailure && manual -> {
+                    val errMsg = ghResult.exceptionOrNull()?.localizedMessage ?: "Unable to reach update server."
+                    _updateStatus.value = AppUpdateStatus.Error(errMsg)
+                    _messages.tryEmit(errMsg)
+                }
+                else -> {
+                    _updateStatus.value = AppUpdateStatus.UpToDate(
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE
+                    )
+                    if (manual) {
+                        _messages.tryEmit("You're up to date (v${BuildConfig.VERSION_NAME}).")
+                    }
+                }
+            }
+        }
+    }
+
+    fun startInAppUpdate(context: Context, release: AppReleaseInfo) {
+        if (_updateStatus.value is AppUpdateStatus.Downloading) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _updateStatus.value = AppUpdateStatus.Downloading(release, 0)
+            val downloadResult = AppUpdateHelper.downloadApkWithProgress(
+                context = appContext,
+                downloadUrl = release.downloadUrl,
+                onProgress = { pct ->
+                    _updateStatus.value = AppUpdateStatus.Downloading(release, pct)
+                }
+            )
+            downloadResult
+                .onSuccess { apkFile ->
+                    pendingApkForInstall = apkFile
+                    pendingReleaseForInstall = release
+                    _updateStatus.value = AppUpdateStatus.ReadyToInstall(release, apkFile)
+                    installPendingApk(context, release, apkFile)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Download failed. Try Open in Browser."
+                    _updateStatus.value = AppUpdateStatus.Error(msg, release)
+                    _messages.tryEmit(msg)
+                }
+        }
+    }
+
+    fun installPendingApk(context: Context, release: AppReleaseInfo, apkFile: File) {
+        if (!AppUpdateHelper.canInstallPackages(context)) {
+            pendingApkForInstall = apkFile
+            pendingReleaseForInstall = release
+            _needsInstallPermissionDialog.value = true
+            return
+        }
+        AppUpdateHelper.launchApkInstaller(context, apkFile)
+            .onSuccess {
+                _needsInstallPermissionDialog.value = false
+                _messages.tryEmit("Opening installer. Your data stays safe!")
+            }
+            .onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not launch installer."
+                _updateStatus.value = AppUpdateStatus.Error(msg, release)
+                _messages.tryEmit(msg)
+            }
+    }
+
+    fun onResumeAfterInstallPermission(context: Context) {
+        val waitingFile = pendingApkForInstall
+        val waitingRelease = pendingReleaseForInstall
+        if (_needsInstallPermissionDialog.value && waitingFile != null && waitingRelease != null) {
+            if (AppUpdateHelper.canInstallPackages(context)) {
+                _needsInstallPermissionDialog.value = false
+                installPendingApk(context, waitingRelease, waitingFile)
+            }
+        }
+    }
+
+    suspend fun fetchGitHubReleaseForAdmin(): Result<AppReleaseInfo?> {
+        return AppUpdateHelper.fetchGitHubLatestRelease()
+    }
+
+    fun publishAppRelease(
+        versionCode: Long,
+        versionName: String,
+        downloadUrl: String,
+        releaseNotes: String,
+        isForceUpdate: Boolean
+    ) {
+        runMutation("Published update v$versionName (Build $versionCode)!") {
+            repository.publishAppRelease(versionCode, versionName, downloadUrl, releaseNotes, isForceUpdate)
         }
     }
 }

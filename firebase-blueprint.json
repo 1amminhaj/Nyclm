@@ -253,6 +253,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["backgroundKey", "updatedByUid", "updatedAt"]
+    },
+    "AppReleaseInfo": {
+      "title": "AppReleaseInfo",
+      "description": "Admin-published latest Android release metadata for in-app update checking.",
+      "type": "object",
+      "properties": {
+        "versionCode": { "type": "integer" },
+        "versionName": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "isForceUpdate": { "type": "boolean" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionCode", "versionName", "downloadUrl", "releaseNotes", "isForceUpdate", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -307,6 +322,10 @@
     "/chatSettings/{roomId}": {
       "schema": { "$ref": "#/entities/ChatSettings" },
       "description": "Admin-controlled Coaching Chat background theme or custom wallpaper."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppReleaseInfo" },
+      "description": "App-wide configuration including latestRelease metadata for in-app updates."
     }
   }
 }

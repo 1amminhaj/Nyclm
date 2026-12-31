@@ -16,8 +16,16 @@ android {
     applicationId = "com.aistudio.nyclmportal.kxtvqr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val resolvedVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()
+      ?: ciRunNumber?.let { 100 + it }
+      ?: 2
+    val resolvedVersionName = providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() }
+      ?: ciRunNumber?.let { "1.1.$it" }
+      ?: "1.1.0"
+
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

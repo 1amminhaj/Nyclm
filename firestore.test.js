@@ -1280,3 +1280,80 @@ test("Voice messages, chatPresence, chatSettings wallpaper, and cash fee payment
   );
 });
 
+test("App release metadata (appConfig/latestRelease): signed-in get, admin-only write, HTTPS check", async () => {
+  const now = pastDate();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+
+  // Unauthenticated cannot read or list
+  await assertFails(unauth.collection("appConfig").doc("latestRelease").get());
+  await assertFails(alice.collection("appConfig").get());
+
+  // Student cannot write release metadata
+  await assertFails(
+    alice.collection("appConfig").doc("latestRelease").set({
+      versionCode: 105,
+      versionName: "1.1.5",
+      downloadUrl: "https://github.com/1amminhaj/Nyclm/releases/latest/download/NYCLM-Portal.apk",
+      releaseNotes: "Fake update",
+      isForceUpdate: false,
+      updatedByUid: ALICE_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Admin cannot publish non-HTTPS download URL
+  await assertFails(
+    adminDb().collection("appConfig").doc("latestRelease").set({
+      versionCode: 105,
+      versionName: "1.1.5",
+      downloadUrl: "http://example.com/app.apk",
+      releaseNotes: "Insecure URL",
+      isForceUpdate: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Admin cannot publish release to another doc ID
+  await assertFails(
+    adminDb().collection("appConfig").doc("otherConfig").set({
+      versionCode: 105,
+      versionName: "1.1.5",
+      downloadUrl: "https://github.com/1amminhaj/Nyclm/releases/latest/download/NYCLM-Portal.apk",
+      releaseNotes: "Wrong doc",
+      isForceUpdate: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Admin publishes valid release metadata
+  await assertSucceeds(
+    adminDb().collection("appConfig").doc("latestRelease").set({
+      versionCode: 105,
+      versionName: "1.1.5",
+      downloadUrl: "https://github.com/1amminhaj/Nyclm/releases/latest/download/NYCLM-Portal.apk",
+      releaseNotes: "Consistent update signing and in-app updater!",
+      isForceUpdate: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Signed-in student can read latestRelease doc
+  await assertSucceeds(alice.collection("appConfig").doc("latestRelease").get());
+
+  // Admin can update release metadata
+  await assertSucceeds(
+    adminDb().collection("appConfig").doc("latestRelease").update({
+      versionCode: 106,
+      versionName: "1.1.6",
+      isForceUpdate: true,
+      updatedByUid: ADMIN_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+
