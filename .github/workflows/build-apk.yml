@@ -60,13 +60,28 @@ jobs:
           elif [ -f debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             KEY_SOURCE="debug.keystore.base64 file"
+          elif [ -f debug.keystore.base64.txt ]; then
+            tr -d '[:space:]' < debug.keystore.base64.txt | base64 -d > debug.keystore
+            KEY_SOURCE="debug.keystore.base64.txt file"
+          elif [ -f app/debug.keystore.base64 ]; then
+            tr -d '[:space:]' < app/debug.keystore.base64 | base64 -d > debug.keystore
+            KEY_SOURCE="app/debug.keystore.base64 file"
           elif [ -f debug.keystore ]; then
             KEY_SOURCE="existing debug.keystore file"
+          elif [ -f app/debug.keystore ]; then
+            cp app/debug.keystore debug.keystore
+            KEY_SOURCE="app/debug.keystore file"
           else
             echo "ERROR: No consistent signing keystore found!"
+            echo "Files in repository root:"
+            ls -la
             echo "To allow in-place updates WITHOUT uninstalling the app, GitHub Actions must NOT generate a random keystore."
             echo "### Missing Signing Keystore" >> "$GITHUB_STEP_SUMMARY"
-            echo "Upload \`debug.keystore.base64\` to the repository root **or** add the \`DEBUG_KEYSTORE_BASE64\` repository secret so every APK keeps the exact same signature (\`$REGISTERED_SHA1\`)." >> "$GITHUB_STEP_SUMMARY"
+            echo "The file \`debug.keystore.base64\` is not in your GitHub repository yet (and secret \`DEBUG_KEYSTORE_BASE64\` is not set)." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Fix (pick one):**" >> "$GITHUB_STEP_SUMMARY"
+            echo "1. Upload \`debug.keystore.base64\` (from your project root in AI Studio) directly to the root of \`1amminhaj/Nyclm\` on GitHub." >> "$GITHUB_STEP_SUMMARY"
+            echo "2. Or go to **Settings → Secrets and variables → Actions → New repository secret**, name it \`DEBUG_KEYSTORE_BASE64\`, and paste the full text of \`debug.keystore.base64\`." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           SHA1=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -i "SHA1:" | head -n1 | sed 's/.*SHA1:[[:space:]]*//')
